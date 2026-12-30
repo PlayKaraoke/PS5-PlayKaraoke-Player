@@ -18,6 +18,8 @@ extern const uint8_t www_index_html[]; /* página do celular + /admin */
 extern const uint64_t www_index_html_size;
 extern const uint8_t aplausos_mp3[]; /* aplausos automáticos e manuais */
 extern const uint64_t aplausos_mp3_size;
+extern const uint8_t cacert_pem[]; /* certificados raiz Mozilla (TLS HTTPS) */
+extern const uint64_t cacert_pem_size;
 
 typedef struct embedded_track {
   const uint8_t *data;

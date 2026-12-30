@@ -35,6 +35,7 @@ typedef struct config {
   int ambient_volume;
   int ambient_use_folder;
   char ambient_folder[512];
+  int youtube_mode; /* 0=off, 1=admin+TV, 2=all */
 } config_t;
 
 void config_defaults(config_t *c);

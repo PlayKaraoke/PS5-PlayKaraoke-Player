@@ -138,6 +138,15 @@ int main(void) {
     CHECK(!strcmp(cur(&q), "João:J1"), "pular vez da cantora away cai em João (nao pula João)");
   }
 
+  /* 7. YouTube yt:// duplicata e busca por videoId */
+  CHECK(queue_add(&q, "Ana", "yt://tfhwXKd1W_o/Canal A - Evidencias.mp4") == QUEUE_OK, "adiciona yt:// na fila");
+  CHECK(queue_add(&q, "Ana", "yt://tfhwXKd1W_o/Canal B - Outro Titulo.mp4") == QUEUE_ERR_DUPLICATE,
+        "duplicata yt:// bloqueada pelo videoId mesmo com titulo diferente");
+  CHECK(queue_add(&q, "Ana", "yt://TGXkdU9S0OU/Canal B - Evidencias.mp4") == QUEUE_OK,
+        "outro videoId yt:// aceito pro mesmo cantor");
+  CHECK(queue_find(&q, "Ana", "yt://tfhwXKd1W_o/Qualquer.mp4") >= 0, "queue_find casa yt:// pelo videoId");
+  CHECK(queue_remove_path(&q, "Ana", "yt://tfhwXKd1W_o/Qualquer.mp4") == 0, "queue_remove_path remove yt:// pelo videoId");
+
   queue_free(&q);
   printf("%d falha(s)\n", fails);
   return fails != 0;

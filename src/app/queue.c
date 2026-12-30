@@ -18,6 +18,13 @@ void queue_free(queue_t *q) {
   queue_init(q);
 }
 
+static int same_song_path(const char *a, const char *b) {
+  if (strncmp(a, "yt://", 5) == 0 && strncmp(b, "yt://", 5) == 0 &&
+      strlen(a) >= 16 && strlen(b) >= 16)
+    return strncmp(a + 5, b + 5, 11) == 0;
+  return strcmp(a, b) == 0;
+}
+
 static singer_t *find_singer(queue_t *q, const char *name) {
   for (int i = 0; i < q->count; i++)
     if (strcasecmp(q->singers[i].name, name) == 0) return &q->singers[i];
@@ -71,7 +78,7 @@ queue_result_t queue_add_opts(queue_t *q, const char *singer_name, const char *c
   int host = strcasecmp(s->name, QUEUE_HOST_NAME) == 0;
   int limit = (!host && max_songs > 0 && max_songs < s->capacity) ? max_songs : s->capacity;
   for (int j = 0; j < s->count; j++)
-    if (strcmp(s->songs[j].path, path) == 0) return QUEUE_ERR_DUPLICATE;
+    if (same_song_path(s->songs[j].path, path)) return QUEUE_ERR_DUPLICATE;
   if (s->count >= limit) return QUEUE_ERR_SINGER_FULL;
 
   qsong_t *song = &s->songs[s->count++];
@@ -180,7 +187,7 @@ int queue_find(const queue_t *q, const char *singer_name, const char *path) {
   int s = queue_singer_index(q, singer_name);
   if (s < 0) return -1;
   for (int j = 0; j < q->singers[s].count; j++)
-    if (strcmp(q->singers[s].songs[j].path, path) == 0) return j;
+    if (same_song_path(q->singers[s].songs[j].path, path)) return j;
   return -1;
 }
 

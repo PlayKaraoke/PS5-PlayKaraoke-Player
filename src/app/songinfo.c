@@ -153,3 +153,11 @@ void songinfo_display(const songinfo_t *info, char *out, size_t size) {
   if (info->artist[0]) snprintf(out, size, "%s \xE2\x80\x93 %s", info->artist, info->title);
   else snprintf(out, size, "%s", info->title);
 }
+
+const char *songinfo_format_label(const char *path) {
+  if (!path) return "CDG";
+  if (strncmp(path, "yt://", 5) == 0) return "YOUTUBE";
+  size_t len = strlen(path);
+  if (len > 4 && strcasecmp(path + len - 4, ".mp4") == 0) return "MP4";
+  return "CDG";
+}

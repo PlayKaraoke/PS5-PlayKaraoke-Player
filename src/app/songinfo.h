@@ -24,3 +24,6 @@ void songinfo_parse(const char *filename, songinfo_t *out);
 
 /* "Artista – Título" (ou só o título). */
 void songinfo_display(const songinfo_t *info, char *out, size_t size);
+
+/* Rótulo curto de formato a partir do caminho ("YOUTUBE", "MP4" ou "CDG"). */
+const char *songinfo_format_label(const char *path);

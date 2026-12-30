@@ -28,6 +28,7 @@ EMBED(logo_png, ASSET_DIR "/logo.png");
 EMBED(icons_dualsense_png, ASSET_DIR "/icons/dualsense.png");
 EMBED(www_index_html, WWW_DIR "/index.html");
 EMBED(aplausos_mp3, ASSET_DIR "/aplausos.mp3");
+EMBED(cacert_pem, ASSET_DIR "/cacert.pem");
 EMBED(ambient_afrobeat_mp3, ASSET_DIR "/ambient/afrobeat.mp3");
 EMBED(ambient_blues_mp3, ASSET_DIR "/ambient/blues.mp3");
 EMBED(ambient_jazz_mp3, ASSET_DIR "/ambient/jazz.mp3");

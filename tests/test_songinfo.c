@@ -28,6 +28,15 @@ int main(void) {
   check("ABCDEFGHI-12 - Too Long - Not Code.zip", "", "ABCDEFGHI-12", "Too Long - Not Code");
   check("A-1 - One Digit - Not Code.zip", "", "A-1", "One Digit - Not Code");
   check("12345 - Numeric - Not Code.zip", "", "12345", "Numeric - Not Code");
+  if (strcmp(songinfo_format_label("yt://tfhwXKd1W_o/Singer - Evidencias.mp4"), "YOUTUBE") != 0) {
+    fails++; printf("FAIL format YOUTUBE\n");
+  } else printf("ok   format YOUTUBE\n");
+  if (strcmp(songinfo_format_label("/mnt/usb0/Queen - Show.mp4"), "MP4") != 0) {
+    fails++; printf("FAIL format MP4\n");
+  } else printf("ok   format MP4\n");
+  if (strcmp(songinfo_format_label("/mnt/usb0/SC8123 - Adele - Hello.zip"), "CDG") != 0) {
+    fails++; printf("FAIL format CDG\n");
+  } else printf("ok   format CDG\n");
   printf("%d falha(s)\n", fails);
   return fails != 0;
 }

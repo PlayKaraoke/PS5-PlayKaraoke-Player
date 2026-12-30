@@ -33,6 +33,7 @@ void config_defaults(config_t *c) {
   c->ambient_enabled = 1;
   c->ambient_volume = 35;
   c->ambient_use_folder = 0;
+  c->youtube_mode = 2;
 }
 
 int config_valid_pin(const char *pin) {
@@ -127,6 +128,7 @@ void config_clamp(config_t *c) {
   if (c->ambient_volume > 100) c->ambient_volume = 100;
   c->ambient_volume = ((c->ambient_volume + 2) / 5) * 5;
   c->ambient_use_folder = c->ambient_use_folder ? 1 : 0;
+  if (c->youtube_mode < 0 || c->youtube_mode > 2) c->youtube_mode = 2;
 }
 
 static void strip_eol(char *s) {
@@ -207,6 +209,7 @@ int config_load_file(config_t *c, const char *path) {
     else if (strcmp(k, "ambient_volume") == 0) c->ambient_volume = atoi(v);
     else if (strcmp(k, "ambient_source") == 0) c->ambient_use_folder = strcmp(v, "folder") == 0;
     else if (strcmp(k, "ambient_folder") == 0) config_copy_utf8_clean(c->ambient_folder, sizeof c->ambient_folder, v);
+    else if (strcmp(k, "youtube_mode") == 0) c->youtube_mode = atoi(v);
   }
   fclose(f);
   if (!seen_text1 && legacy_msg[0]) {
@@ -253,6 +256,7 @@ int config_save_file(const config_t *c, const char *path) {
   fprintf(f, "ambient_volume=%d\n", copy.ambient_volume);
   fprintf(f, "ambient_source=%s\n", copy.ambient_use_folder ? "folder" : "builtin");
   fprintf(f, "ambient_folder=%s\n", copy.ambient_folder);
+  fprintf(f, "youtube_mode=%d\n", copy.youtube_mode);
   if (fclose(f) != 0) {
     unlink(tmp);
     return -1;

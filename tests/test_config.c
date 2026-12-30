@@ -50,6 +50,7 @@ int main(void) {
   CHECK(c.ambient_enabled == 1, "default ambient on");
   CHECK(c.ambient_volume == 35, "default ambient_volume 35");
   CHECK(c.ambient_use_folder == 0, "default ambient_use_folder 0");
+  CHECK(c.youtube_mode == 2, "default youtube_mode all (2)");
 
   /* 2. Save + Load round-trip */
   char tmp[] = "/tmp/pk_cfg_XXXXXX";
@@ -90,6 +91,7 @@ int main(void) {
   c.ambient_volume = 60;
   c.ambient_use_folder = 1;
   snprintf(c.ambient_folder, sizeof c.ambient_folder, "/mnt/usb1/Ambiente");
+  c.youtube_mode = 1;
 
   CHECK(config_save_file(&c, path) == 0, "config_save_file succeeds");
 
@@ -116,6 +118,7 @@ int main(void) {
   CHECK(strcmp(loaded.admin_pin, "4321") == 0, "roundtrip admin_pin");
   CHECK(loaded.applause_enabled == 0 && loaded.ambient_enabled == 0 && loaded.ambient_volume == 60 &&
         loaded.ambient_use_folder == 1 && strcmp(loaded.ambient_folder, "/mnt/usb1/Ambiente") == 0, "roundtrip audio");
+  CHECK(loaded.youtube_mode == 1, "roundtrip youtube_mode");
 
   /* 3. Corrupted / out-of-range values clamp safely */
   FILE *f = fopen(path, "w");
@@ -131,6 +134,7 @@ int main(void) {
              "ticker_upcoming_color=#12345\n"
              "ticker_text1_color=#GGGGGG\n"
              "ambient_volume=2\n"
+             "youtube_mode=99\n"
              "lang=pt\n");
   fclose(f);
   CHECK(config_load_file(&loaded, path) == 0, "load corrupted file ok");
@@ -146,6 +150,7 @@ int main(void) {
   CHECK(strcmp(loaded.ticker_upcoming_color, "#FFFFFF") == 0, "invalid ticker_upcoming_color falls back to #FFFFFF");
   CHECK(strcmp(loaded.ticker_text_color[0], "#FFD400") == 0, "invalid ticker_text1_color falls back to #FFD400");
   CHECK(loaded.ambient_volume == 10, "ambient_volume clamped low to 10");
+  CHECK(loaded.youtube_mode == 2, "invalid youtube_mode falls back to all (2)");
 
   loaded.ticker_count = 0;
   loaded.ticker_speed = -5;
