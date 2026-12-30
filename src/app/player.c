@@ -129,7 +129,7 @@ static int open_audio(player_t *p) {
     log_err("swr_init", err);
     return -1;
   }
-  mixer_karaoke_begin(p->mixer, 1.0f, 0);
+  mixer_karaoke_begin(p->mixer, 0);
   p->has_audio = 1;
   p->audio_start = -1;
   return 0;

@@ -24,7 +24,7 @@
 
 #define RING_FRAMES (MIXER_RATE * 2)
 #define MIX_FRAMES 2048
-#define AMB_AHEAD_FRAMES (MIXER_RATE * 4 / 5) /* mantém 0,8 s decodificado no ring ambiente */
+#define AMB_AHEAD_FRAMES (MIXER_RATE * 3 / 2) /* mantém 1,5 s no ring de 2 s (folga para kzip/open) */
 #define AMB_MAX_FILES 512
 #define AVIO_BUF_SIZE 32768
 
@@ -45,6 +45,7 @@ typedef struct amb_stream {
   uint8_t *abuf;
   int abuf_size;
   int aidx;
+  int produced_frames;
 } amb_stream_t;
 
 struct mixer {
@@ -80,6 +81,7 @@ struct mixer {
   char (*amb_files)[1024];
   int amb_file_count;
   int amb_using_custom;
+  int amb_zero_streak; /* faixas USB seguidas que abriram mas decodificaram 0 quadros */
   shuffle_bag_t amb_bag;
   amb_stream_t amb;
 
@@ -248,6 +250,18 @@ done:
 
 /* ---------- Callback SDL (thread de áudio, zero malloc/free) ---------- */
 
+/* Soft-limiter suave acima de ±28000: evita clipping áspero no Bluetooth quando
+ * karaokê + aplausos sobrepõem em volumes altos (75–100%). */
+static int16_t soft_clip_s16(float v) {
+  const float knee = 28000.0f;
+  const float head = 4767.0f;
+  if (v > knee) v = knee + head * tanhf((v - knee) / head);
+  else if (v < -knee) v = -knee - head * tanhf((-v - knee) / head);
+  if (v > 32767.0f) return 32767;
+  if (v < -32768.0f) return -32768;
+  return (int16_t)v;
+}
+
 static void audio_callback(void *userdata, Uint8 *stream, int len) {
   mixer_t *m = userdata;
   int16_t *out = (int16_t *)stream;
@@ -327,12 +341,9 @@ static void audio_callback(void *userdata, Uint8 *stream, int len) {
     }
     m->amb_fade = fade;
 
-    /* Clamp final seguro para S16 */
-    for (int i = 0; i < chunk * MIXER_CHANNELS; i++) {
-      float v = m->out_mix[i];
-      out[done * MIXER_CHANNELS + i] =
-          (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : v);
-    }
+    /* Soft-limit final seguro para S16 */
+    for (int i = 0; i < chunk * MIXER_CHANNELS; i++)
+      out[done * MIXER_CHANNELS + i] = soft_clip_s16(m->out_mix[i]);
     done += chunk;
   }
 }
@@ -394,17 +405,15 @@ void mixer_free(mixer_t *m) {
 
 /* ---------- Canal Karaokê ---------- */
 
-void mixer_karaoke_begin(mixer_t *m, float volume, int semitones) {
+void mixer_karaoke_begin(mixer_t *m, int semitones) {
   if (!m) return;
-  if (volume < 0) volume = 0;
-  if (volume > 1) volume = 1;
   SDL_LockAudioDevice(m->dev);
   m->k_read = m->k_write = m->k_fill = 0;
   m->k_frames_played = 0;
   m->k_paused = 0;
   m->k_active = 1;
-  m->k_vol = volume;
-  m->k_gain = volume * volume;
+  /* Preserva k_vol/k_gain atuais (não estoura aplausos nem desmuta ambiente). */
+  m->k_gain = m->k_vol * m->k_vol;
   m->k_rms = 0.0f;
   pitch_init(&m->k_pitch);
   pitch_set_semitones(&m->k_pitch, semitones);
@@ -562,6 +571,7 @@ static void reload_ambient_source(mixer_t *m) {
   SDL_UnlockAudioDevice(m->dev);
 
   m->amb_using_custom = 0;
+  m->amb_zero_streak = 0;
   if (m->amb_use_folder && m->amb_folder[0]) {
     char resolved[512];
     if (config_resolve_usb_path(m->amb_folder, "/mnt/usb", resolved, sizeof resolved)) {
@@ -608,6 +618,14 @@ int mixer_ambient_is_busy(const mixer_t *m) {
   return busy;
 }
 
+static void fallback_ambient_builtin(mixer_t *m) {
+  printf("[mixer] pasta ambiente falhou, voltando para faixas embutidas\n");
+  m->amb_using_custom = 0;
+  m->amb_zero_streak = 0;
+  shuffle_free(&m->amb_bag);
+  shuffle_init(&m->amb_bag, assets_ambient_count(), (unsigned)time(NULL));
+}
+
 static int open_next_ambient_track(mixer_t *m) {
   if (m->amb_using_custom && m->amb_file_count > 0) {
     int tries = m->amb_file_count < 5 ? m->amb_file_count : 5;
@@ -617,11 +635,7 @@ static int open_next_ambient_track(mixer_t *m) {
           amb_stream_open_file(&m->amb, m->amb_files[idx]) == 0)
         return 0;
     }
-    /* Pasta ficou ilegível/desconectada: cai para as 5 faixas embutidas. */
-    printf("[mixer] pasta ambiente falhou, voltando para faixas embutidas\n");
-    m->amb_using_custom = 0;
-    shuffle_free(&m->amb_bag);
-    shuffle_init(&m->amb_bag, assets_ambient_count(), (unsigned)time(NULL));
+    fallback_ambient_builtin(m);
   }
   int idx = shuffle_next(&m->amb_bag);
   if (idx < 0) return -1;
@@ -658,7 +672,12 @@ void mixer_ambient_tick(mixer_t *m) {
   for (int steps = 0; steps < 16 && fill < AMB_AHEAD_FRAMES; steps++) {
     int err = av_read_frame(m->amb.fmt, m->amb.pkt);
     if (err < 0) {
+      int had_frames = m->amb.produced_frames;
       amb_stream_close(&m->amb);
+      if (m->amb_using_custom && !had_frames) {
+        int limit = m->amb_file_count < 5 ? m->amb_file_count : 5;
+        if (++m->amb_zero_streak >= limit) fallback_ambient_builtin(m);
+      }
       break;
     }
     int match = (m->amb.pkt->stream_index == m->amb.aidx);
@@ -679,6 +698,8 @@ void mixer_ambient_tick(mixer_t *m) {
                               (const uint8_t **)m->amb.frame->extended_data,
                               m->amb.frame->nb_samples);
         if (got > 0) {
+          m->amb.produced_frames = 1;
+          m->amb_zero_streak = 0;
           const int16_t *src = (const int16_t *)m->amb.abuf;
           SDL_LockAudioDevice(m->dev);
           int space = RING_FRAMES - m->amb_fill;

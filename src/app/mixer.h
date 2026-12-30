@@ -20,8 +20,8 @@ typedef struct mixer mixer_t;
 mixer_t *mixer_init(void);
 void mixer_free(mixer_t *m);
 
-/* Canal karaokê (usado por player.c) */
-void mixer_karaoke_begin(mixer_t *m, float volume, int semitones);
+/* Canal karaokê (usado por player.c; preserva o volume atual do mixer) */
+void mixer_karaoke_begin(mixer_t *m, int semitones);
 void mixer_karaoke_end(mixer_t *m);
 void mixer_karaoke_flush(mixer_t *m);
 int mixer_karaoke_push(mixer_t *m, const int16_t *samples, int frames);
