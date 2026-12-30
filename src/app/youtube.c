@@ -248,13 +248,19 @@ static uint64_t read_u64_field(yyjson_val *obj, const char *key) {
   return 0;
 }
 
+static uint64_t url_clen(const char *url) {
+  if (!url) return 0;
+  const char *p = strstr(url, "&clen=");
+  if (!p) p = strstr(url, "?clen=");
+  return p ? strtoull(p + 6, NULL, 10) : 0;
+}
+
 static int video_itag_rank(int itag) {
   switch (itag) {
-    case 136: return 4; /* 720p H.264 MP4 (preferido) */
-    case 135: return 3; /* 480p H.264 MP4 */
-    case 134: return 2; /* 360p H.264 MP4 */
-    case 137: return 1; /* 1080p H.264 MP4 */
-    default: return 0;
+    case 136: return 3; /* 720p H.264 MP4 (teto máximo) */
+    case 135: return 2; /* 480p H.264 MP4 */
+    case 134: return 1; /* 360p H.264 MP4 */
+    default: return 0;  /* nunca baixa 1080p (137) */
   }
 }
 
@@ -321,6 +327,7 @@ int yt_parse_player_json(const char *json, size_t len, yt_streams_t *out) {
           best_vr = r;
           memcpy(out->video_url, url, url_len + 1);
           out->video_bytes = read_u64_field(f, "contentLength");
+          if (!out->video_bytes) out->video_bytes = url_clen(url);
         }
       } else if (strncmp(mime, "audio/mp4", 9) == 0) {
         if (url_len >= sizeof out->audio_url) continue;
@@ -329,6 +336,7 @@ int yt_parse_player_json(const char *json, size_t len, yt_streams_t *out) {
           best_ar = r;
           memcpy(out->audio_url, url, url_len + 1);
           out->audio_bytes = read_u64_field(f, "contentLength");
+          if (!out->audio_bytes) out->audio_bytes = url_clen(url);
         }
       }
     }
@@ -364,6 +372,7 @@ int yt_parse_player_json(const char *json, size_t len, yt_streams_t *out) {
         memcpy(out->video_url, url, url_len + 1);
         out->audio_url[0] = '\0';
         out->video_bytes = read_u64_field(f, "contentLength");
+        if (!out->video_bytes) out->video_bytes = url_clen(url);
         out->audio_bytes = 0;
       }
     }

@@ -227,6 +227,7 @@ int net_http_download_file(const char *url, const char *const *headers, const ch
 
   FILE *f = fopen(dst_path, "wb");
   if (!f) return -1;
+  (void)setvbuf(f, NULL, _IOFBF, 256 * 1024);
 
   CURL *easy = curl_easy_init();
   if (!easy) {
@@ -246,6 +247,7 @@ int net_http_download_file(const char *url, const char *const *headers, const ch
   curl_easy_setopt(easy, CURLOPT_XFERINFODATA, &d);
   curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L);
   curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 12L);
+  curl_easy_setopt(easy, CURLOPT_BUFFERSIZE, 256L << 10);
   curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1024L);
   curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 15L);
   curl_easy_setopt(easy, CURLOPT_FAILONERROR, 1L);
@@ -253,44 +255,45 @@ int net_http_download_file(const char *url, const char *const *headers, const ch
   CURLcode rc = CURLE_OK;
   long code = 0;
 
-  if (known_size > DL_CHUNK_BYTES) {
-    /* Baixa em blocos Range de 4 MB reaproveitando a conexão keep-alive. */
-    uint64_t pos = 0;
-    while (pos < known_size && !d.aborted && !is_cancelled(cancel)) {
-      uint64_t end = pos + DL_CHUNK_BYTES - 1;
-      if (end >= known_size) end = known_size - 1;
-      char range[64];
-      snprintf(range, sizeof range, "%llu-%llu",
-               (unsigned long long)pos, (unsigned long long)end);
-      d.base_got = pos;
-      d.chunk_got = 0;
-      curl_easy_setopt(easy, CURLOPT_RANGE, range);
-      rc = curl_easy_perform(easy);
-      if (rc == CURLE_SSL_CONNECT_ERROR && pos == 0 && !d.aborted && !is_cancelled(cancel)) {
-        d.chunk_got = 0;
-        rewind(f);
-        curl_easy_setopt(easy, CURLOPT_SSL_EC_CURVES, "X25519:P-256:P-384");
-        rc = curl_easy_perform(easy);
-      }
-      curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &code);
-      if (rc != CURLE_OK || code < 200 || code >= 300) break;
-      if (code == 200 && pos == 0) {
-        /* Servidor ignorou Range e já mandou o arquivo inteiro. */
-        pos = d.chunk_got;
-        break;
-      }
-      if (d.chunk_got == 0) { rc = CURLE_PARTIAL_FILE; break; }
-      pos += d.chunk_got;
-    }
-  } else {
+  /* Sempre usa Range (blocos de até 4 MB): googlevideo trava HTTP 200 sem Range após 256 KB. */
+  uint64_t pos = 0;
+  while (!d.aborted && !is_cancelled(cancel)) {
+    if (known_size > 0 && pos >= known_size) break;
+    uint64_t end = pos + DL_CHUNK_BYTES - 1;
+    if (known_size > 0 && end >= known_size) end = known_size - 1;
+    char range[64];
+    snprintf(range, sizeof range, "%llu-%llu",
+             (unsigned long long)pos, (unsigned long long)end);
+    d.base_got = pos;
+    d.chunk_got = 0;
+    curl_easy_setopt(easy, CURLOPT_RANGE, range);
     rc = curl_easy_perform(easy);
-    if (rc == CURLE_SSL_CONNECT_ERROR && !d.aborted && !is_cancelled(cancel)) {
+    if (rc == CURLE_SSL_CONNECT_ERROR && pos == 0 && !d.aborted && !is_cancelled(cancel)) {
       d.chunk_got = 0;
       rewind(f);
       curl_easy_setopt(easy, CURLOPT_SSL_EC_CURVES, "X25519:P-256:P-384");
       rc = curl_easy_perform(easy);
     }
     curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &code);
+    if (code == 416 && pos > 0) {
+      /* Passou do fim quando known_size == 0: arquivo completo. */
+      rc = CURLE_OK;
+      code = 206;
+      break;
+    }
+    if (rc != CURLE_OK || code < 200 || code >= 300) break;
+    if (code == 200 && pos == 0) {
+      /* Servidor ignorou Range e já mandou o arquivo inteiro. */
+      pos = d.chunk_got;
+      break;
+    }
+    if (d.chunk_got == 0) {
+      if (known_size == 0 && pos > 0) break;
+      rc = CURLE_PARTIAL_FILE;
+      break;
+    }
+    pos += d.chunk_got;
+    if (known_size == 0 && d.chunk_got < DL_CHUNK_BYTES) break;
   }
   if (http_status) *http_status = code;
 

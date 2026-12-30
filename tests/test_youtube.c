@@ -121,6 +121,18 @@ int main(void) {
   const char *player_fail = "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in\"}}";
   CHECK(yt_parse_player_json(player_fail, strlen(player_fail), &st) != 0, "rejects LOGIN_REQUIRED");
 
+  /* Cap at 720p max: skips 1080p (itag 137) and picks 480p (135) + extracts clen from URL */
+  const char *player_no1080 =
+      "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":["
+      "  {\"itag\":137,\"mimeType\":\"video/mp4\",\"url\":\"https://ex/1080.mp4\"},"
+      "  {\"itag\":135,\"mimeType\":\"video/mp4\",\"url\":\"https://ex/480.mp4?clen=2345678\"},"
+      "  {\"itag\":140,\"mimeType\":\"audio/mp4\",\"url\":\"https://ex/140.m4a&clen=1234567\"}"
+      "]}}";
+  CHECK(yt_parse_player_json(player_no1080, strlen(player_no1080), &st) == 0 &&
+        strcmp(st.video_url, "https://ex/480.mp4?clen=2345678") == 0 &&
+        st.video_bytes == 2345678ULL && st.audio_bytes == 1234567ULL,
+        "never selects 1080p (137), caps at <=720p and falls back to URL clen=");
+
   /* Long URL (>= 2048 bytes preserved, >= 4096 bytes skipped without silent truncation) */
   {
     char long2500[2600];
