@@ -8,6 +8,8 @@
 
 #include <SDL.h>
 
+#include "mixer.h"
+
 typedef struct player player_t;
 
 typedef enum {
@@ -16,10 +18,9 @@ typedef enum {
   PLAYER_ERROR = -1,
 } player_status_t;
 
-/* Abre o arquivo e prepara áudio e vídeo. Com audio_only, ignora o vídeo
- * (usado no CDG: o MP3 pode ter capa, que o FFmpeg vê como vídeo).
- * NULL em caso de erro (já logado). */
-player_t *player_open(const char *path, SDL_Window *window, int audio_only);
+/* Abre o arquivo e prepara áudio (via mixer persistente) e vídeo. Com
+ * audio_only, ignora o vídeo (usado no CDG). NULL em caso de erro. */
+player_t *player_open(const char *path, SDL_Window *window, int audio_only, mixer_t *mixer);
 
 /* Chamar em loop: decodifica, enfileira áudio e desenha o quadro da vez na
  * superfície. *drew = 1 quando desenhou: cabe ao app chamar

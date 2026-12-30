@@ -12,6 +12,7 @@
 
 #include <SDL.h>
 
+#include "mixer.h"
 #include "osd.h"
 
 /* Pedidos de fora (celular/admin) para a música que está tocando. */
@@ -26,6 +27,7 @@ typedef struct playback_remote {
   int volume;
   int set_av_offset;
   int av_offset_ms;
+  int trigger_applause;
 } playback_remote_t;
 
 /* Ganchos do app durante a música: a tela que abre por cima com OPTIONS (a
@@ -50,7 +52,9 @@ typedef enum {
 } playback_result_t;
 
 /* `semitones`, `volume` (0-100) e `av_offset_ms` (-200..+600) entram e saem
- * atualizados. */
-playback_result_t playback_play(SDL_Window *win, osd_t *osd, const playback_overlay_t *overlay,
-                                const char *path, const char *display, int *semitones, int *volume,
-                                int *av_offset_ms, char *error, size_t error_size);
+ * atualizados. `applause_enabled` controla os aplausos automáticos no final. */
+playback_result_t playback_play(SDL_Window *win, osd_t *osd, mixer_t *mixer,
+                                const playback_overlay_t *overlay, const char *path,
+                                const char *display, int *semitones, int *volume,
+                                int *av_offset_ms, int *applause_enabled,
+                                char *error, size_t error_size);

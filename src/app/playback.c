@@ -11,6 +11,7 @@
 
 #include <libswscale/swscale.h>
 
+#include "applause.h"
 #include "cdg.h"
 #include "i18n.h"
 #include "kzip.h"
@@ -73,12 +74,15 @@ static void cdg_view_draw(cdg_view_t *v, cdg_t *c) {
 typedef struct song {
   SDL_Window *win;
   osd_t *osd;
+  mixer_t *mixer;
   player_t *p;
   cdg_t *cdg;       /* NULL no MP4 */
   cdg_view_t *view;
   int *semitones;
   int *volume;
   int *av_offset_ms;
+  int *applause_enabled;
+  applause_watch_t applause;
   const playback_overlay_t *overlay;
   int overlay_open;
   int overlay_dirty;
@@ -117,6 +121,7 @@ static void seek(song_t *s, int dir) {
 static void restart_song(song_t *s) {
   player_restart(s->p);
   if (s->cdg) cdg_reset(s->cdg);
+  applause_reset(&s->applause);
   osd_show_notice(s->osd, TR("Restarted", "Reiniciada"));
 }
 
@@ -268,18 +273,26 @@ static playback_result_t run_song(song_t *s) {
   player_set_av_offset(s->p, s->av_offset_ms ? *s->av_offset_ms : 0);
   if (*s->semitones) player_set_pitch(s->p, *s->semitones);
   osd_set_paused(s->osd, 0);
+  applause_reset(&s->applause);
 
   player_status_t status = PLAYER_RUNNING;
   int stopped = 0, skipped = 0;
   Uint32 last_overlay = 0;
+  Uint32 prev_ticks = SDL_GetTicks();
   while (status == PLAYER_RUNNING) {
     if (handle_events(s, &in)) {
       stopped = 1;
       break;
     }
 
+    /* Deixa eventual fade-out da música ambiente terminar suavemente. */
+    mixer_ambient_tick(s->mixer);
+
+    double pos = player_position(s->p);
+    double dur = player_duration(s->p);
+    int paused = player_is_paused(s->p);
     if (s->overlay && s->overlay->progress)
-      s->overlay->progress(s->overlay->ctx, player_position(s->p), player_duration(s->p), player_is_paused(s->p));
+      s->overlay->progress(s->overlay->ctx, pos, dur, paused);
 
     if (s->overlay && s->overlay->tick) {
       playback_remote_t remote = {0};
@@ -310,6 +323,10 @@ static playback_result_t run_song(song_t *s) {
           osd_show_notice(s->osd, note);
         }
       }
+      if (remote.trigger_applause) {
+        mixer_play_applause(s->mixer);
+        if (!s->overlay_open) osd_show_notice(s->osd, TR("Applause!", "Aplausos!"));
+      }
       if (remote.skip_turn) {
         skipped = 1;
         break;
@@ -318,6 +335,14 @@ static playback_result_t run_song(song_t *s) {
         stopped = 1;
         break;
       }
+    }
+
+    Uint32 now_ticks = SDL_GetTicks();
+    int dt_ms = (int)(now_ticks - prev_ticks);
+    prev_ticks = now_ticks;
+    if (applause_update(&s->applause, s->applause_enabled ? *s->applause_enabled : 0,
+                        player_is_paused(s->p), pos, dur, mixer_karaoke_rms(s->mixer), dt_ms)) {
+      mixer_play_applause(s->mixer);
     }
 
     int drew = 0;
@@ -362,7 +387,7 @@ static playback_result_t run_song(song_t *s) {
 }
 
 static playback_result_t play_mp4(song_t *s, const char *path, char *error, size_t size) {
-  if (!(s->p = player_open(path, s->win, 0))) {
+  if (!(s->p = player_open(path, s->win, 0, s->mixer))) {
     snprintf(error, size, TR("Couldn't open the video.", "Não consegui abrir o vídeo."));
     return PLAYBACK_FAILED;
   }
@@ -385,7 +410,7 @@ static playback_result_t play_zip(song_t *s, const char *path, char *error, size
   s->cdg = malloc(sizeof(cdg_t));
   s->view = malloc(sizeof(cdg_view_t));
   if (!s->cdg || !s->view || cdg_view_init(s->view, s->win) != 0 ||
-      !(s->p = player_open(audio_path, s->win, 1))) {
+      !(s->p = player_open(audio_path, s->win, 1, s->mixer))) {
     snprintf(error, size, TR("Couldn't play the ZIP.", "Não consegui tocar o ZIP."));
   } else {
     cdg_init(s->cdg, cdg_data, cdg_size);
@@ -401,12 +426,14 @@ static playback_result_t play_zip(song_t *s, const char *path, char *error, size
   return r;
 }
 
-playback_result_t playback_play(SDL_Window *win, osd_t *osd, const playback_overlay_t *overlay,
-                                const char *path, const char *display, int *semitones, int *volume,
-                                int *av_offset_ms, char *error, size_t error_size) {
+playback_result_t playback_play(SDL_Window *win, osd_t *osd, mixer_t *mixer,
+                                const playback_overlay_t *overlay, const char *path,
+                                const char *display, int *semitones, int *volume,
+                                int *av_offset_ms, int *applause_enabled,
+                                char *error, size_t error_size) {
   (void)display;
   printf("[playback] tocando %s (tom %+d, bt %+d ms)\n", path, *semitones, av_offset_ms ? *av_offset_ms : 0);
-  song_t s = {win, osd, NULL, NULL, NULL, semitones, volume, av_offset_ms, overlay, 0, 0};
+  song_t s = {win, osd, mixer, NULL, NULL, NULL, semitones, volume, av_offset_ms, applause_enabled, {0, 0}, overlay, 0, 0};
   error[0] = '\0';
   size_t len = strlen(path);
   if (len > 4 && strcasecmp(path + len - 4, ".zip") == 0) return play_zip(&s, path, error, error_size);
