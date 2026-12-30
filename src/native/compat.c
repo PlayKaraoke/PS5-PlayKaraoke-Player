@@ -307,8 +307,9 @@ static int dns_query_udp(const char *server_ip, const char *name, uint32_t *out,
 
   int fd = sceNetSocket("pk_dns", AF_INET, SOCK_DGRAM, 0);
   if (fd < 0) return 0;
-  int rcv_to = 1000000; /* 1 s em microssegundos no libSceNet */
-  (void)sceNetSetsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcv_to, sizeof rcv_to);
+  int rcv_to = 1500000; /* 1.5 s em microssegundos (SCE_NET_SO_RCVTIMEO/SNDTIMEO) */
+  (void)sceNetSetsockopt(fd, 0xffff, 0x1106, &rcv_to, sizeof rcv_to);
+  (void)sceNetSetsockopt(fd, 0xffff, 0x1105, &rcv_to, sizeof rcv_to);
 
   struct sockaddr_in dst = {0};
   dst.sin_len = sizeof dst;
