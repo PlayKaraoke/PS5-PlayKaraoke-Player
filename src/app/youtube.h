@@ -11,7 +11,7 @@
 #include "i18n.h"
 
 #define YT_MAX_RESULTS 20
-#define YT_CACHE_MAX_BYTES (500ULL * 1024ULL * 1024ULL)
+#define YT_CACHE_MAX_BYTES (300ULL * 1024ULL * 1024ULL)
 
 typedef struct yt_result {
   char video_id[12];

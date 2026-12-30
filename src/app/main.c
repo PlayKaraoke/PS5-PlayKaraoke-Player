@@ -732,10 +732,11 @@ static void run_search(app_t *a) {
   stop_tv_yt_search(a);
   clear_yt_thumbs(a);
   a->result_count = a->result_total = 0;
-  a->result_count = library_search_grouped(&a->library, a->query, a->filter, a->results,
-                                           LIBRARY_MAX_RESULTS, &a->result_total);
   a->result_sel = a->result_scroll = 0;
   a->result_library_count = library_count(&a->library);
+  if (!a->query[0]) return;
+  a->result_count = library_search_grouped(&a->library, a->query, a->filter, a->results,
+                                           LIBRARY_MAX_RESULTS, &a->result_total);
   printf("[app] busca \"%s\" (filtro %d): %d grupos de %d\n", a->query, a->filter, a->result_count, a->result_total);
 }
 
@@ -1872,7 +1873,7 @@ static void draw_search(app_t *a) {
     if (a->query[0]) snprintf(msg, sizeof msg, TR("Nothing found for \xE2\x80\x9C%s\xE2\x80\x9D.", "Nada encontrado para \xE2\x80\x9C%s\xE2\x80\x9D."), a->query);
     else snprintf(msg, sizeof msg, "%s",
                   a->search_yt ? TR("Press Triangle to search karaoke on YouTube.", "Aperte Triângulo para buscar karaokê no YouTube.")
-                               : TR("No songs found.", "Nenhuma música encontrada."));
+                               : TR("Press Triangle to search for a song or artist.", "Aperte Triângulo para buscar uma música ou artista."));
     ui_text(ui, FONT_BODY, msg, UI_W / 2, 480, UI_TEXT_2, ALIGN_CENTER, 1600);
     if (!a->search_yt && total == 0 && !a->library.scanning)
       ui_text(ui, FONT_SMALL, TR("The library is empty: connect a USB drive or add songs to /data/playkaraoke/songs.", "A biblioteca está vazia: conecte um HD USB ou adicione músicas em /data/playkaraoke/songs."), UI_W / 2, 550,

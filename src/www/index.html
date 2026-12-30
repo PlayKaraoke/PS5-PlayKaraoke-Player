@@ -848,6 +848,7 @@ async function search() {
   searchAbort = new AbortController();
   const q = $('q').value.trim();
   const list = $('results');
+  if (!q) { list.innerHTML = ''; $('search-msg').textContent = ''; return; }
   $('search-msg').textContent = t('searching');
   try {
     const res = await fetch('/api/search?' + new URLSearchParams({ q, f: 0 }), { cache: 'no-store', signal: searchAbort.signal });
@@ -1348,7 +1349,7 @@ function setAdmSearchSrc(src) {
   $('adm-add-q').placeholder = src === 'yt' ? t('searchYtPh') : t('searchPh');
   $('adm-add-results').innerHTML = '';
   if (src === 'yt') {
-    $('adm-add-msg').textContent = $('adm-add-q').value.trim() ? '' : t('ytHint');
+    $('adm-add-msg').textContent = '';
     if ($('adm-add-q').value.trim()) admSearch();
   } else {
     admSearch();
@@ -1359,8 +1360,8 @@ $('adm-add-open').onclick = () => {
   $('adm-sheet').classList.remove('hidden');
   $('adm-add-q').value = '';
   syncClearBtn('adm-add-q', 'adm-q-clear');
-  if (admSearchSrc === 'yt') { $('adm-add-results').innerHTML = ''; $('adm-add-msg').textContent = t('ytHint'); }
-  else admSearch();
+  $('adm-add-results').innerHTML = '';
+  $('adm-add-msg').textContent = '';
   setTimeout(() => $('adm-add-name').focus(), 50);
 };
 $('adm-sheet-close').onclick = () => $('adm-sheet').classList.add('hidden');
@@ -1376,8 +1377,8 @@ $('adm-q-clear').onclick = () => {
   $('adm-add-q').value = '';
   syncClearBtn('adm-add-q', 'adm-q-clear');
   clearTimeout(admSearchTimer);
-  if (admSearchSrc === 'yt') { $('adm-add-results').innerHTML = ''; $('adm-add-msg').textContent = t('ytHint'); }
-  else admSearch();
+  $('adm-add-results').innerHTML = '';
+  $('adm-add-msg').textContent = '';
   $('adm-add-q').focus();
 };
 
@@ -1413,8 +1414,8 @@ async function admSearch() {
   admSearchAbort = new AbortController();
   const q = $('adm-add-q').value.trim();
   const list = $('adm-add-results');
+  if (!q) { list.innerHTML = ''; $('adm-add-msg').textContent = ''; return; }
   if (admSearchSrc === 'yt') {
-    if (!q) { list.innerHTML = ''; $('adm-add-msg').textContent = t('ytHint'); return; }
     $('adm-add-msg').textContent = t('searching');
     try {
       const res = await fetch('/api/yt/search?' + new URLSearchParams({ q, pin: adminPin }), { cache: 'no-store', signal: admSearchAbort.signal });
@@ -1516,7 +1517,7 @@ if (location.pathname === '/admin') {
 }
 applyLang();
 if (!adminMode && params.get('tab') === 'mine') setTab('mine');
-if (!adminMode && params.get('q')) { $('q').value = params.get('q'); search(); }
+if (!adminMode && params.get('q')) { $('q').value = params.get('q'); syncClearBtn('q', 'q-clear'); search(); }
 </script>
 </body>
 </html>
