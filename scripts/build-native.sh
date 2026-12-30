@@ -20,7 +20,7 @@ mkdir -p "$OUT/obj" "$OUT/stubs"
 "$PS5_PAYLOAD_SDK/bin/prospero-clang" -O2 -Wall -Werror \
   src/native/pk_helper.c -o "$OUT/pk_helper.elf" -lkernel_sys
 
-PKGS=(sdl2 SDL2_gfx SDL2_ttf SDL2_image minizip libmicrohttpd libavformat libavcodec libswscale libswresample libavutil)
+PKGS=(sdl2 SDL2_gfx SDL2_ttf SDL2_image minizip libmicrohttpd libcurl libavformat libavcodec libswscale libswresample libavutil)
 CFLAGS=($("$PS5_PAYLOAD_SDK/bin/prospero-pkg-config" --cflags "${PKGS[@]}"))
 RAW_LIBS=($("$PS5_PAYLOAD_SDK/bin/prospero-pkg-config" --libs "${PKGS[@]}"))
 
@@ -49,14 +49,14 @@ APP_SRCS=(
   src/app/playback.c src/app/ui.c src/app/assets.c src/app/songinfo.c src/app/queue.c
   src/app/browser.c src/app/library.c src/app/queue_view.c src/app/server.c src/app/i18n.c
   src/app/config.c src/app/jbuf.c src/app/settings_view.c src/app/applause.c src/app/mixer.c
-  src/app/ticker.c vendor/qrcodegen/qrcodegen.c
+  src/app/ticker.c src/app/net_http.c vendor/yyjson/yyjson.c vendor/qrcodegen/qrcodegen.c
 )
 
 APP_OBJS=()
 for src in "${APP_SRCS[@]}"; do
   obj="$OUT/obj/${src//\//_}.o"
   "${CC_WRAP[@]}" -std=c11 -O2 -Wall -Werror -ffunction-sections -fdata-sections \
-    "${CFLAGS[@]}" -DASSET_DIR="\"/work/assets\"" -DWWW_DIR="\"/work/src/www\"" \
+    -Ivendor/yyjson "${CFLAGS[@]}" -DASSET_DIR="\"/work/assets\"" -DWWW_DIR="\"/work/src/www\"" \
     -c "$src" -o "$obj"
   APP_OBJS+=("$obj")
 done
@@ -76,6 +76,7 @@ done
   -T ref/ProsperoTV/tooling/native/ps5-pie.ld \
   --eh-frame-hdr \
   --version-script ref/ProsperoTV/tooling/native/app-symbols.map \
+  --wrap=fcntl \
   --exclude-libs=ALL \
   --gc-sections \
   -L "$PS5_PAYLOAD_SDK/target/user/homebrew/lib" \

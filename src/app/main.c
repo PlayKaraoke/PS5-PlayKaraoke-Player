@@ -35,6 +35,7 @@
 #include "jbuf.h"
 #include "library.h"
 #include "mixer.h"
+#include "net_http.h"
 #include "osd.h"
 #include "playback.h"
 #include "queue.h"
@@ -1898,6 +1899,7 @@ int main(void) {
 
   osd_init(&a->osd, &a->ui);
   ticker_init(&a->ticker);
+  (void)net_http_global_init();
   queue_init(&a->queue);
   browser_init(&a->browser);
   library_init(&a->library);
@@ -2024,6 +2026,7 @@ int main(void) {
   ticker_free(&a->ticker);
   if (a->prepare_surf) SDL_FreeSurface(a->prepare_surf);
   server_stop(a->server);
+  net_http_global_cleanup();
   mixer_free(a->mixer);
   free(a->state_json);
   free(a->admin_json);
