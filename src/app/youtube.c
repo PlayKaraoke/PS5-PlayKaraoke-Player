@@ -309,22 +309,25 @@ int yt_parse_player_json(const char *json, size_t len, yt_streams_t *out) {
       if (!url_v || !yyjson_is_str(url_v) || !mime_v || !yyjson_is_str(mime_v) || !itag_v) continue;
       if (yyjson_obj_get(f, "signatureCipher")) continue;
       const char *url = yyjson_get_str(url_v);
+      size_t url_len = yyjson_get_len(url_v);
       const char *mime = yyjson_get_str(mime_v);
       int itag = (int)yyjson_get_sint(itag_v);
-      if (!url[0]) continue;
+      if (url_len == 0) continue;
 
       if (strncmp(mime, "video/mp4", 9) == 0) {
+        if (url_len >= sizeof out->video_url) continue;
         int r = video_itag_rank(itag);
         if (r > best_vr) {
           best_vr = r;
-          snprintf(out->video_url, sizeof out->video_url, "%s", url);
+          memcpy(out->video_url, url, url_len + 1);
           out->video_bytes = read_u64_field(f, "contentLength");
         }
       } else if (strncmp(mime, "audio/mp4", 9) == 0) {
+        if (url_len >= sizeof out->audio_url) continue;
         int r = audio_itag_rank(itag);
         if (r > best_ar) {
           best_ar = r;
-          snprintf(out->audio_url, sizeof out->audio_url, "%s", url);
+          memcpy(out->audio_url, url, url_len + 1);
           out->audio_bytes = read_u64_field(f, "contentLength");
         }
       }
@@ -350,14 +353,15 @@ int yt_parse_player_json(const char *json, size_t len, yt_streams_t *out) {
       if (!url_v || !yyjson_is_str(url_v) || !mime_v || !yyjson_is_str(mime_v)) continue;
       if (yyjson_obj_get(f, "signatureCipher")) continue;
       const char *url = yyjson_get_str(url_v);
+      size_t url_len = yyjson_get_len(url_v);
       const char *mime = yyjson_get_str(mime_v);
       int itag = itag_v ? (int)yyjson_get_sint(itag_v) : 0;
-      if (!url[0] || strncmp(mime, "video/mp4", 9) != 0) continue;
+      if (url_len == 0 || url_len >= sizeof out->video_url || strncmp(mime, "video/mp4", 9) != 0) continue;
       int r = (itag == 22) ? 3 : (itag == 18) ? 2 : 1;
       if (r > best_pr) {
         best_pr = r;
         out->is_progressive = 1;
-        snprintf(out->video_url, sizeof out->video_url, "%s", url);
+        memcpy(out->video_url, url, url_len + 1);
         out->audio_url[0] = '\0';
         out->video_bytes = read_u64_field(f, "contentLength");
         out->audio_bytes = 0;
@@ -407,7 +411,8 @@ static int cmp_cache_oldest(const void *a, const void *b) {
   return strcmp(ca->path, cb->path);
 }
 
-void yt_cache_evict(const char *cache_dir, uint64_t max_bytes, const char *keep_id) {
+void yt_cache_evict(const char *cache_dir, uint64_t max_bytes,
+                    const char *keep_id, const char *protect_id) {
   if (!cache_dir || !cache_dir[0]) return;
   DIR *d = opendir(cache_dir);
   if (!d) return;
@@ -415,8 +420,9 @@ void yt_cache_evict(const char *cache_dir, uint64_t max_bytes, const char *keep_
   cache_item_t *items = NULL;
   int count = 0, cap = 0;
   uint64_t total = 0;
-  char keep_name[32] = "";
+  char keep_name[32] = "", prot_name[32] = "";
   if (keep_id && keep_id[0]) snprintf(keep_name, sizeof keep_name, "%s.mp4", keep_id);
+  if (protect_id && protect_id[0]) snprintf(prot_name, sizeof prot_name, "%s.mp4", protect_id);
 
   struct dirent *de;
   while ((de = readdir(d))) {
@@ -435,7 +441,8 @@ void yt_cache_evict(const char *cache_dir, uint64_t max_bytes, const char *keep_
     snprintf(items[count].path, sizeof items[count].path, "%s", full);
     items[count].size = (uint64_t)st.st_size;
     items[count].mtime = st.st_mtime;
-    items[count].keep = keep_name[0] && strcmp(de->d_name, keep_name) == 0;
+    items[count].keep = (keep_name[0] && strcmp(de->d_name, keep_name) == 0) ||
+                        (prot_name[0] && strcmp(de->d_name, prot_name) == 0);
     total += items[count].size;
     count++;
   }
@@ -482,9 +489,14 @@ static void set_visitor(const char *v) {
   pthread_mutex_unlock(&g_yt_lock);
 }
 
-int yt_search(const char *query, lang_t lang, yt_result_t *out, int max_out,
-              char *err, size_t err_size) {
+static int yt_cancelled(int *cancel) {
+  return cancel && __atomic_load_n(cancel, __ATOMIC_ACQUIRE) != 0;
+}
+
+int yt_search_cancellable(const char *query, lang_t lang, yt_result_t *out, int max_out,
+                          int *cancel, char *err, size_t err_size) {
   if (err && err_size > 0) err[0] = '\0';
+  if (yt_cancelled(cancel)) return -2;
   char qbuf[300];
   yt_build_search_query(query, qbuf, sizeof qbuf);
   if (!qbuf[0]) return 0;
@@ -520,7 +532,11 @@ int yt_search(const char *query, lang_t lang, yt_result_t *out, int max_out,
   size_t rlen = 0;
   long status = 0;
   int rc = net_http_request("POST", YT_BASE_URL "search" YT_API_KEY, hdrs,
-                            body, j.len, &resp, &rlen, &status, 4u << 20, 10);
+                            body, j.len, &resp, &rlen, &status, 4u << 20, 10, cancel);
+  if (rc == -2) {
+    free(resp);
+    return -2;
+  }
   if (rc != 0 || !resp) {
     free(resp);
     if (err && err_size > 0)
@@ -543,12 +559,19 @@ int yt_search(const char *query, lang_t lang, yt_result_t *out, int max_out,
   return n;
 }
 
-static void ensure_visitor(lang_t lang) {
+int yt_search(const char *query, lang_t lang, yt_result_t *out, int max_out,
+              char *err, size_t err_size) {
+  return yt_search_cancellable(query, lang, out, max_out, NULL, err, err_size);
+}
+
+static int ensure_visitor(lang_t lang, int *cancel) {
+  if (yt_cancelled(cancel)) return -2;
   char v[256];
   get_visitor(v, sizeof v);
-  if (v[0]) return;
+  if (v[0]) return 0;
   yt_result_t dummy[1];
-  (void)yt_search("karaoke", lang, dummy, 1, NULL, 0);
+  int rc = yt_search_cancellable("karaoke", lang, dummy, 1, cancel, NULL, 0);
+  return rc == -2 ? -2 : 0;
 }
 
 typedef struct yt_client_profile {
@@ -573,7 +596,8 @@ static const yt_client_profile_t kPlayerProfiles[2] = {
 };
 
 static int resolve_with_profile(const yt_client_profile_t *prof, const char *video_id,
-                                lang_t lang, yt_streams_t *out) {
+                                lang_t lang, int *cancel, yt_streams_t *out) {
+  if (yt_cancelled(cancel)) return -2;
   char body[1536];
   snprintf(body, sizeof body,
            "{\"context\":{\"client\":{\"clientName\":\"%s\",\"clientVersion\":\"%s\","
@@ -608,7 +632,11 @@ static int resolve_with_profile(const yt_client_profile_t *prof, const char *vid
   size_t rlen = 0;
   long status = 0;
   int rc = net_http_request("POST", YT_BASE_URL "player" YT_API_KEY, hdrs,
-                            body, strlen(body), &resp, &rlen, &status, 2u << 20, 12);
+                            body, strlen(body), &resp, &rlen, &status, 2u << 20, 12, cancel);
+  if (rc == -2) {
+    free(resp);
+    return -2;
+  }
   if (rc != 0 || !resp) {
     free(resp);
     snprintf(out->error, sizeof out->error, "http %ld", status);
@@ -655,7 +683,7 @@ static int find_stream(AVFormatContext *fmt, enum AVMediaType type) {
 /* Remuxa vídeo H.264 MP4 + áudio AAC M4A num único .mp4 sem re-encodar,
  * intercalando leitura por DTS para manter uso de RAM mínimo. */
 static int remux_mp4(const char *vpath, const char *apath, const char *outpath,
-                     volatile int *cancel) {
+                     int *cancel) {
   AVFormatContext *vfmt = NULL, *afmt = NULL, *ofmt = NULL;
   AVPacket *vpkt = av_packet_alloc();
   AVPacket *apkt = av_packet_alloc();
@@ -691,14 +719,18 @@ static int remux_mp4(const char *vpath, const char *apath, const char *outpath,
   int have_v = 0, have_a = 0, v_eof = 0, a_eof = 0;
   int writes = 0;
   while (1) {
-    if (cancel && *cancel) { ret = -2; goto done; }
+    if (yt_cancelled(cancel)) { ret = -2; goto done; }
     while (!have_v && !v_eof) {
-      if (av_read_frame(vfmt, vpkt) < 0) { v_eof = 1; break; }
+      int rr = av_read_frame(vfmt, vpkt);
+      if (rr == AVERROR_EOF) { v_eof = 1; break; }
+      if (rr < 0) goto done;
       if (vpkt->stream_index == vidx) have_v = 1;
       else av_packet_unref(vpkt);
     }
     while (!have_a && !a_eof) {
-      if (av_read_frame(afmt, apkt) < 0) { a_eof = 1; break; }
+      int rr = av_read_frame(afmt, apkt);
+      if (rr == AVERROR_EOF) { a_eof = 1; break; }
+      if (rr < 0) goto done;
       if (apkt->stream_index == aidx) have_a = 1;
       else av_packet_unref(apkt);
     }
@@ -726,13 +758,15 @@ static int remux_mp4(const char *vpath, const char *apath, const char *outpath,
     writes++;
   }
 
-  if (writes > 0 && av_write_trailer(ofmt) >= 0) ret = 0;
+  if (writes > 0 && av_write_trailer(ofmt) >= 0) {
+    if (avio_closep(&ofmt->pb) >= 0) ret = 0;
+  }
 
 done:
   if (vpkt) av_packet_free(&vpkt);
   if (apkt) av_packet_free(&apkt);
   if (ofmt) {
-    if (ofmt->pb) avio_closep(&ofmt->pb);
+    if (ofmt->pb) (void)avio_closep(&ofmt->pb);
     avformat_free_context(ofmt);
   }
   if (afmt) avformat_close_input(&afmt);
@@ -741,10 +775,10 @@ done:
   return ret;
 }
 
-int yt_ensure_cached(const char *cache_dir, const char *video_id, lang_t lang,
-                     char *out_mp4, size_t out_size,
+int yt_ensure_cached(const char *cache_dir, const char *video_id, const char *protect_id,
+                     lang_t lang, char *out_mp4, size_t out_size,
                      int (*progress_cb)(void *ctx, int pct), void *ctx,
-                     volatile int *cancel, char *err, size_t err_size) {
+                     int *cancel, char *err, size_t err_size) {
   if (err && err_size > 0) err[0] = '\0';
   if (!cache_dir || !yt_valid_id(video_id) || !out_mp4 || out_size == 0) return -1;
 
@@ -759,8 +793,8 @@ int yt_ensure_cached(const char *cache_dir, const char *video_id, lang_t lang,
   }
 
   mkdir(cache_dir, 0755);
-  yt_cache_evict(cache_dir, YT_CACHE_MAX_BYTES, video_id);
-  ensure_visitor(lang);
+  yt_cache_evict(cache_dir, YT_CACHE_MAX_BYTES, video_id, protect_id);
+  if (ensure_visitor(lang, cancel) == -2) return -2;
 
   char vpart[540], apart[540], tmp_mp4[540];
   snprintf(vpart, sizeof vpart, "%s/%s.v.part", cache_dir, video_id);
@@ -768,10 +802,12 @@ int yt_ensure_cached(const char *cache_dir, const char *video_id, lang_t lang,
   snprintf(tmp_mp4, sizeof tmp_mp4, "%s/%s.mp4.tmp", cache_dir, video_id);
 
   for (int attempt = 0; attempt < 2; attempt++) {
-    if (cancel && *cancel) return -2;
+    if (yt_cancelled(cancel)) return -2;
     const yt_client_profile_t *prof = &kPlayerProfiles[attempt];
     yt_streams_t streams;
-    if (resolve_with_profile(prof, video_id, lang, &streams) != 0) continue;
+    int rrc0 = resolve_with_profile(prof, video_id, lang, cancel, &streams);
+    if (rrc0 == -2) return -2;
+    if (rrc0 != 0) continue;
 
     char h_ua[320];
     snprintf(h_ua, sizeof h_ua, "User-Agent: %s", prof->ua);
@@ -835,7 +871,7 @@ static int prefetch_prog_cb(void *ctx, int pct) {
   yt_prefetch_t *p = ctx;
   pthread_mutex_lock(&p->lock);
   if (pct > p->pct) p->pct = pct;
-  int stop = p->cancel_cur || p->stop_flag;
+  int stop = __atomic_load_n(&p->cancel_cur, __ATOMIC_ACQUIRE) || p->stop_flag;
   pthread_mutex_unlock(&p->lock);
   return stop ? 1 : 0;
 }
@@ -850,12 +886,13 @@ static void *prefetch_worker(void *arg) {
       pthread_mutex_unlock(&p->lock);
       break;
     }
-    char id[12];
+    char id[12], prot[12];
     snprintf(id, sizeof id, "%s", p->want_id);
+    snprintf(prot, sizeof prot, "%s", p->playing_id);
     lang_t lang = p->want_lang;
     p->has_job = 0;
     snprintf(p->cur_id, sizeof p->cur_id, "%s", id);
-    p->cancel_cur = 0;
+    __atomic_store_n(&p->cancel_cur, 0, __ATOMIC_RELEASE);
     p->state = YT_PREFETCH_RUNNING;
     p->pct = 0;
     p->mp4_path[0] = '\0';
@@ -863,7 +900,7 @@ static void *prefetch_worker(void *arg) {
     pthread_mutex_unlock(&p->lock);
 
     char mp4[512] = "", err[160] = "";
-    int rc = yt_ensure_cached(p->cache_dir, id, lang, mp4, sizeof mp4,
+    int rc = yt_ensure_cached(p->cache_dir, id, prot[0] ? prot : NULL, lang, mp4, sizeof mp4,
                               prefetch_prog_cb, p, &p->cancel_cur, err, sizeof err);
 
     pthread_mutex_lock(&p->lock);
@@ -872,7 +909,7 @@ static void *prefetch_worker(void *arg) {
         p->state = YT_PREFETCH_READY;
         p->pct = 100;
         snprintf(p->mp4_path, sizeof p->mp4_path, "%s", mp4);
-      } else if (rc == -2 || p->cancel_cur) {
+      } else if (rc == -2 || __atomic_load_n(&p->cancel_cur, __ATOMIC_ACQUIRE)) {
         p->state = YT_PREFETCH_IDLE;
         p->cur_id[0] = '\0';
       } else {
@@ -898,7 +935,7 @@ void yt_prefetch_stop(yt_prefetch_t *p) {
   if (p->started) {
     pthread_mutex_lock(&p->lock);
     p->stop_flag = 1;
-    p->cancel_cur = 1;
+    __atomic_store_n(&p->cancel_cur, 1, __ATOMIC_RELEASE);
     pthread_cond_signal(&p->cond);
     pthread_mutex_unlock(&p->lock);
     pthread_join(p->thread, NULL);
@@ -908,11 +945,23 @@ void yt_prefetch_stop(yt_prefetch_t *p) {
   pthread_mutex_destroy(&p->lock);
 }
 
+void yt_prefetch_set_playing(yt_prefetch_t *p, const char *video_id) {
+  if (!p || !p->started) return;
+  pthread_mutex_lock(&p->lock);
+  if (video_id && yt_valid_id(video_id))
+    snprintf(p->playing_id, sizeof p->playing_id, "%s", video_id);
+  else
+    p->playing_id[0] = '\0';
+  pthread_mutex_unlock(&p->lock);
+}
+
 void yt_prefetch_request(yt_prefetch_t *p, const char *video_id, lang_t lang) {
   if (!p || !p->started || !yt_valid_id(video_id)) return;
   pthread_mutex_lock(&p->lock);
   if (strcmp(p->cur_id, video_id) == 0 &&
-      (p->state == YT_PREFETCH_RUNNING || p->state == YT_PREFETCH_READY)) {
+      (p->state == YT_PREFETCH_READY ||
+       (p->state == YT_PREFETCH_RUNNING &&
+        !__atomic_load_n(&p->cancel_cur, __ATOMIC_ACQUIRE) && !p->has_job))) {
     pthread_mutex_unlock(&p->lock);
     return;
   }
@@ -927,7 +976,7 @@ void yt_prefetch_request(yt_prefetch_t *p, const char *video_id, lang_t lang) {
     p->cur_id[0] = '\0';
     p->state = YT_PREFETCH_IDLE;
   } else if (p->state == YT_PREFETCH_RUNNING && strcmp(p->cur_id, video_id) != 0) {
-    p->cancel_cur = 1;
+    __atomic_store_n(&p->cancel_cur, 1, __ATOMIC_RELEASE);
   }
   pthread_cond_signal(&p->cond);
   pthread_mutex_unlock(&p->lock);
@@ -937,7 +986,7 @@ void yt_prefetch_cancel(yt_prefetch_t *p, const char *video_id) {
   if (!p || !p->started) return;
   pthread_mutex_lock(&p->lock);
   if (!video_id || strcmp(p->cur_id, video_id) == 0)
-    p->cancel_cur = 1;
+    __atomic_store_n(&p->cancel_cur, 1, __ATOMIC_RELEASE);
   if (!video_id || strcmp(p->want_id, video_id) == 0) {
     p->has_job = 0;
     p->want_id[0] = '\0';

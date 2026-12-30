@@ -23,8 +23,8 @@ typedef struct yt_result {
 
 typedef struct yt_streams {
   int is_progressive;
-  char video_url[2048];
-  char audio_url[2048];
+  char video_url[4096];
+  char audio_url[4096];
   uint64_t video_bytes;
   uint64_t audio_bytes;
   char error[128];
@@ -44,9 +44,11 @@ int yt_parse_search_json(const char *json, size_t len, yt_result_t *out, int max
                          char *visitor_out, size_t visitor_size);
 int yt_parse_player_json(const char *json, size_t len, yt_streams_t *out);
 
-/* Limpeza de temporários (.part/.tmp) no boot e remoção LRU (.mp4) acima de max_bytes. */
+/* Limpeza de temporários (.part/.tmp) no boot e remoção LRU (.mp4) acima de max_bytes.
+ * `keep_id` e `protect_id` (opcionais) nunca são removidos (ex.: próximo prefetch + faixa tocando). */
 void yt_cache_clean_temps(const char *cache_dir);
-void yt_cache_evict(const char *cache_dir, uint64_t max_bytes, const char *keep_id);
+void yt_cache_evict(const char *cache_dir, uint64_t max_bytes,
+                    const char *keep_id, const char *protect_id);
 
 #ifndef YT_PURE_ONLY
 #include <pthread.h>
@@ -71,25 +73,29 @@ typedef struct yt_prefetch {
   int has_job;
 
   char cur_id[12];
-  volatile int cancel_cur;
+  char playing_id[12];
+  int cancel_cur; /* acessado atomicamente (__atomic_load_n / __atomic_store_n) */
   yt_prefetch_state_t state;
   int pct;
   char mp4_path[512];
   char error[160];
 } yt_prefetch_t;
 
-/* Busca no YouTube via InnerTube /search (thread-safe). Devolve quantidade ou -1 em erro. */
+/* Busca no YouTube via InnerTube /search (thread-safe). Devolve quantidade ou -1 em erro (-2 cancelado). */
 int yt_search(const char *query, lang_t lang, yt_result_t *out, int max_out,
               char *err, size_t err_size);
+int yt_search_cancellable(const char *query, lang_t lang, yt_result_t *out, int max_out,
+                          int *cancel, char *err, size_t err_size);
 
 /* Garante <cache_dir>/<video_id>.mp4 pronto em disco (cache hit ou download + remux). */
-int yt_ensure_cached(const char *cache_dir, const char *video_id, lang_t lang,
-                     char *out_mp4, size_t out_size,
+int yt_ensure_cached(const char *cache_dir, const char *video_id, const char *protect_id,
+                     lang_t lang, char *out_mp4, size_t out_size,
                      int (*progress_cb)(void *ctx, int pct), void *ctx,
-                     volatile int *cancel, char *err, size_t err_size);
+                     int *cancel, char *err, size_t err_size);
 
 void yt_prefetch_start(yt_prefetch_t *p, const char *cache_dir);
 void yt_prefetch_stop(yt_prefetch_t *p);
+void yt_prefetch_set_playing(yt_prefetch_t *p, const char *video_id);
 void yt_prefetch_request(yt_prefetch_t *p, const char *video_id, lang_t lang);
 void yt_prefetch_cancel(yt_prefetch_t *p, const char *video_id);
 yt_prefetch_state_t yt_prefetch_status(yt_prefetch_t *p, const char *video_id,

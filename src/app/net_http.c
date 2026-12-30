@@ -60,15 +60,22 @@ void net_http_global_cleanup(void) {
   curl_global_cleanup();
 }
 
+static int is_cancelled(int *cancel) {
+  return cancel && __atomic_load_n(cancel, __ATOMIC_ACQUIRE) != 0;
+}
+
 typedef struct mem_buf {
   char *data;
   size_t len;
   size_t cap;
   size_t max;
+  int *cancel;
+  int aborted;
 } mem_buf_t;
 
 static size_t write_mem_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
   mem_buf_t *b = userdata;
+  if (is_cancelled(b->cancel)) { b->aborted = 1; return 0; }
   size_t n = size * nmemb;
   if (b->len + n > b->max) return 0; /* aborta resposta gigante */
   if (b->len + n + 1 > b->cap) {
@@ -86,23 +93,37 @@ static size_t write_mem_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
   return n;
 }
 
+static int req_xfer_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
+                       curl_off_t ultotal, curl_off_t ulnow) {
+  (void)dltotal; (void)dlnow; (void)ultotal; (void)ulnow;
+  mem_buf_t *b = clientp;
+  if (is_cancelled(b->cancel)) { b->aborted = 1; return 1; }
+  return 0;
+}
+
 int net_http_request(const char *method, const char *url, const char *const *headers,
                      const char *body, size_t body_len,
                      char **resp_out, size_t *resp_len, long *http_status,
-                     size_t max_bytes, int timeout_sec) {
+                     size_t max_bytes, int timeout_sec, int *cancel) {
   if (resp_out) *resp_out = NULL;
   if (resp_len) *resp_len = 0;
   if (http_status) *http_status = 0;
   if (!url || !url[0]) return -1;
+  if (is_cancelled(cancel)) return -2;
 
   CURL *easy = curl_easy_init();
   if (!easy) return -1;
   struct curl_slist *hdrs = NULL;
   configure_easy(easy, url, headers, &hdrs);
 
-  mem_buf_t buf = {NULL, 0, 0, max_bytes > 0 ? max_bytes : (4u << 20)};
+  mem_buf_t buf = {NULL, 0, 0, max_bytes > 0 ? max_bytes : (4u << 20), cancel, 0};
   curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, write_mem_cb);
   curl_easy_setopt(easy, CURLOPT_WRITEDATA, &buf);
+  if (cancel) {
+    curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, req_xfer_cb);
+    curl_easy_setopt(easy, CURLOPT_XFERINFODATA, &buf);
+    curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L);
+  }
   curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 10L);
   curl_easy_setopt(easy, CURLOPT_TIMEOUT, (long)(timeout_sec > 0 ? timeout_sec : 15));
 
@@ -120,6 +141,10 @@ int net_http_request(const char *method, const char *url, const char *const *hea
   curl_slist_free_all(hdrs);
   curl_easy_cleanup(easy);
 
+  if (buf.aborted || is_cancelled(cancel)) {
+    free(buf.data);
+    return -2;
+  }
   if (rc != CURLE_OK) {
     printf("[http] %s %s falhou: %s (HTTP %ld)\n", method ? method : "GET", url,
            curl_easy_strerror(rc), code);
@@ -141,13 +166,13 @@ typedef struct dl_ctx {
   FILE *f;
   int (*progress_cb)(void *ctx, uint64_t got, uint64_t total);
   void *user;
-  volatile int *cancel;
+  int *cancel;
   int aborted;
 } dl_ctx_t;
 
 static size_t write_file_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
   dl_ctx_t *d = userdata;
-  if (d->cancel && *d->cancel) {
+  if (is_cancelled(d->cancel)) {
     d->aborted = 1;
     return 0;
   }
@@ -159,7 +184,7 @@ static int xfer_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
   (void)ultotal;
   (void)ulnow;
   dl_ctx_t *d = clientp;
-  if (d->cancel && *d->cancel) {
+  if (is_cancelled(d->cancel)) {
     d->aborted = 1;
     return 1;
   }
@@ -174,10 +199,10 @@ static int xfer_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
 
 int net_http_download_file(const char *url, const char *const *headers, const char *dst_path,
                            int (*progress_cb)(void *ctx, uint64_t got, uint64_t total),
-                           void *ctx, volatile int *cancel, long *http_status) {
+                           void *ctx, int *cancel, long *http_status) {
   if (http_status) *http_status = 0;
   if (!url || !dst_path) return -1;
-  if (cancel && *cancel) return -2;
+  if (is_cancelled(cancel)) return -2;
 
   FILE *f = fopen(dst_path, "wb");
   if (!f) return -1;
@@ -213,7 +238,7 @@ int net_http_download_file(const char *url, const char *const *headers, const ch
   curl_easy_cleanup(easy);
   int close_err = fclose(f);
 
-  if (d.aborted || (cancel && *cancel)) {
+  if (d.aborted || is_cancelled(cancel)) {
     unlink(dst_path);
     return -2;
   }

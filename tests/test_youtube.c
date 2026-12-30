@@ -121,6 +121,39 @@ int main(void) {
   const char *player_fail = "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in\"}}";
   CHECK(yt_parse_player_json(player_fail, strlen(player_fail), &st) != 0, "rejects LOGIN_REQUIRED");
 
+  /* Long URL (>= 2048 bytes preserved, >= 4096 bytes skipped without silent truncation) */
+  {
+    char long2500[2600];
+    memcpy(long2500, "https://rr1.googlevideo.com/videoplayback?", 42);
+    memset(long2500 + 42, 'a', 2500 - 42);
+    long2500[2500] = '\0';
+    char long4500[4600];
+    memcpy(long4500, "https://rr2.googlevideo.com/videoplayback?", 42);
+    memset(long4500 + 42, 'b', 4500 - 42);
+    long4500[4500] = '\0';
+    char *big = malloc(12000);
+    snprintf(big, 12000,
+             "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":["
+             "{\"itag\":136,\"mimeType\":\"video/mp4\",\"url\":\"%s\"},"
+             "{\"itag\":140,\"mimeType\":\"audio/mp4\",\"url\":\"https://ex/140.m4a\"}"
+             "]}}",
+             long2500);
+    CHECK(yt_parse_player_json(big, strlen(big), &st) == 0 && strlen(st.video_url) == 2500 &&
+          strcmp(st.video_url, long2500) == 0,
+          "preserves 2500-byte googlevideo URL without truncation");
+    snprintf(big, 12000,
+             "{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":["
+             "{\"itag\":136,\"mimeType\":\"video/mp4\",\"url\":\"%s\"},"
+             "{\"itag\":135,\"mimeType\":\"video/mp4\",\"url\":\"https://ex/480.mp4\"},"
+             "{\"itag\":140,\"mimeType\":\"audio/mp4\",\"url\":\"https://ex/140.m4a\"}"
+             "]}}",
+             long4500);
+    CHECK(yt_parse_player_json(big, strlen(big), &st) == 0 &&
+          strcmp(st.video_url, "https://ex/480.mp4") == 0,
+          "skips oversized >=4096-byte URL instead of truncating and selects next itag");
+    free(big);
+  }
+
   /* 5. Cache temp cleanup & LRU eviction */
   char tmp[] = "/tmp/pk_ytcache_XXXXXX";
   CHECK(mkdtemp(tmp) != NULL, "mkdtemp ok");
@@ -140,17 +173,23 @@ int main(void) {
   CHECK(access(fp, F_OK) != 0 && access(ft, F_OK) != 0 && access(f1, F_OK) == 0,
         "yt_cache_clean_temps removes .part/.tmp and preserves .mp4");
 
-  /* Evict down to 1500 bytes while protecting OLDEST11111 -> should evict MIDDLE22222 and NEWEST33333? Wait: oldest unprotected is MIDDLE22222 (remaining 2000 > 1500), then NEWEST33333 (remaining 1000 <= 1500) */
-  yt_cache_evict(tmp, 1500, "OLDEST11111");
+  /* Evict down to 1500 bytes while protecting OLDEST11111 -> should evict MIDDLE22222 and NEWEST33333 */
+  yt_cache_evict(tmp, 1500, "OLDEST11111", NULL);
   CHECK(access(f1, F_OK) == 0 && access(f2, F_OK) != 0 && access(f3, F_OK) != 0,
         "yt_cache_evict protects keep_id and removes oldest unprotected files until <= max_bytes");
 
-  /* Re-populate and test normal oldest-first eviction */
+  /* Re-populate and verify TWO protected IDs (prefetch keep_id + active playing protect_id) both survive */
   write_sized(f2, 1000, 2000);
   write_sized(f3, 1000, 3000);
-  yt_cache_evict(tmp, 2200, NULL);
+  yt_cache_evict(tmp, 1500, "NEWEST33333", "OLDEST11111");
+  CHECK(access(f1, F_OK) == 0 && access(f2, F_OK) != 0 && access(f3, F_OK) == 0,
+        "yt_cache_evict protects both keep_id and playing protect_id");
+
+  /* Re-populate and test normal oldest-first eviction */
+  write_sized(f2, 1000, 2000);
+  yt_cache_evict(tmp, 2200, NULL, NULL);
   CHECK(access(f1, F_OK) != 0 && access(f2, F_OK) == 0 && access(f3, F_OK) == 0,
-        "yt_cache_evict deletes oldest mtime first when keep_id is NULL");
+        "yt_cache_evict deletes oldest mtime first when keep_id and protect_id are NULL");
 
   char cmd[512];
   snprintf(cmd, sizeof cmd, "rm -rf '%s'", tmp);

@@ -140,23 +140,32 @@ char *strndup(const char *s, size_t max) {
   return copy;
 }
 
+static size_t read_dev_random(const char *path, unsigned char *p, size_t need) {
+  int fd = open(path, O_RDONLY);
+  if (fd < 0) return 0;
+  size_t got = 0;
+  while (got < need) {
+    ssize_t n = read(fd, p + got, need - got);
+    if (n <= 0) break;
+    got += (size_t)n;
+  }
+  close(fd);
+  return got;
+}
+
 void arc4random_buf(void *buf, size_t nbytes) {
   unsigned char *p = buf;
-  size_t got = 0;
-  int fd = open("/dev/urandom", O_RDONLY);
-  if (fd >= 0) {
-    while (got < nbytes) {
-      ssize_t n = read(fd, p + got, nbytes - got);
-      if (n <= 0) break;
-      got += (size_t)n;
-    }
-    close(fd);
-  }
+  size_t got = read_dev_random("/dev/urandom", p, nbytes);
+  if (got < nbytes) got += read_dev_random("/dev/random", p + got, nbytes - got);
   if (got < nbytes) {
+    static int warned = 0;
+    if (!__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED))
+      printf("[compat] aviso: /dev/urandom e /dev/random indisponiveis, usando PRNG fallback\n");
     static uint64_t ctr = 0;
+    uint64_t step = __atomic_fetch_add(&ctr, 1, __ATOMIC_RELAXED) + 1;
     struct timespec ts = {0};
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t s = ((uint64_t)ts.tv_nsec << 24) ^ (uint64_t)ts.tv_sec ^ (uintptr_t)buf ^ (++ctr * 0x9E3779B97F4A7C15ULL);
+    uint64_t s = ((uint64_t)ts.tv_nsec << 24) ^ (uint64_t)ts.tv_sec ^ (uintptr_t)buf ^ (step * 0x9E3779B97F4A7C15ULL);
     for (size_t i = got; i < nbytes; i++) {
       s = s * 6364136223846793005ULL + 1442695040888963407ULL;
       p[i] = (unsigned char)(s >> 56);
@@ -292,13 +301,13 @@ static int dns_parse_a(const uint8_t *pkt, size_t len, uint16_t id, uint32_t *ou
 static int dns_query_udp(const char *server_ip, const char *name, uint32_t *out, int max) {
   static uint16_t seq = 0x4242;
   uint8_t q[512], r[512];
-  uint16_t id = ++seq ^ (uint16_t)time(NULL);
+  uint16_t id = (__atomic_fetch_add(&seq, 1, __ATOMIC_RELAXED) + 1) ^ (uint16_t)time(NULL);
   int qlen = dns_build_a(q, sizeof q, id, name);
   if (qlen < 0) return 0;
 
   int fd = sceNetSocket("pk_dns", AF_INET, SOCK_DGRAM, 0);
   if (fd < 0) return 0;
-  int rcv_to = 2000000; /* 2 s em microssegundos no libSceNet */
+  int rcv_to = 1000000; /* 1 s em microssegundos no libSceNet */
   (void)sceNetSetsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcv_to, sizeof rcv_to);
 
   struct sockaddr_in dst = {0};
@@ -322,7 +331,7 @@ static int dns_lookup_system(const char *name, struct in_addr *addr) {
   int res = EAI_FAIL;
   int r = sceNetResolverCreate("pk_dns_sys", pool, 0);
   if (r >= 0) {
-    res = sceNetResolverStartNtoa(r, name, addr, 4000000, 1, 0) < 0 ? EAI_NONAME : 0;
+    res = sceNetResolverStartNtoa(r, name, addr, 2000000, 1, 0) < 0 ? EAI_NONAME : 0;
     sceNetResolverDestroy(r);
   }
   sceNetPoolDestroy(pool);

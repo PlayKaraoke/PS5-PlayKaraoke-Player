@@ -158,6 +158,7 @@ typedef struct app {
   pthread_mutex_t yt_search_lock;
   pthread_t yt_search_thread;
   int yt_search_started, yt_searching, yt_search_done;
+  int yt_search_cancel;
   char yt_search_query[256];
   lang_t yt_search_lang;
   yt_result_t yt_results[YT_MAX_RESULTS];
@@ -555,12 +556,12 @@ static void *tv_yt_search_worker(void *arg) {
 
   yt_result_t tmp[YT_MAX_RESULTS];
   char err[160] = "";
-  int n = yt_search(q, lang, tmp, YT_MAX_RESULTS, err, sizeof err);
+  int n = yt_search_cancellable(q, lang, tmp, YT_MAX_RESULTS, &a->yt_search_cancel, err, sizeof err);
 
   pthread_mutex_lock(&a->yt_search_lock);
   a->yt_result_count = n > 0 ? n : 0;
   if (n > 0) memcpy(a->yt_results, tmp, (size_t)n * sizeof tmp[0]);
-  snprintf(a->yt_search_err, sizeof a->yt_search_err, "%s", n < 0 ? err : "");
+  snprintf(a->yt_search_err, sizeof a->yt_search_err, "%s", n == -1 ? err : "");
   a->yt_searching = 0;
   a->yt_search_done = 1;
   pthread_mutex_unlock(&a->yt_search_lock);
@@ -570,6 +571,7 @@ static void *tv_yt_search_worker(void *arg) {
 
 static void stop_tv_yt_search(app_t *a) {
   if (a->yt_search_started) {
+    __atomic_store_n(&a->yt_search_cancel, 1, __ATOMIC_RELEASE);
     pthread_join(a->yt_search_thread, NULL);
     a->yt_search_started = 0;
   }
@@ -619,6 +621,7 @@ static void start_tv_yt_search(app_t *a) {
   pthread_mutex_lock(&a->yt_search_lock);
   snprintf(a->yt_search_query, sizeof a->yt_search_query, "%s", a->query);
   a->yt_search_lang = g_lang;
+  __atomic_store_n(&a->yt_search_cancel, 0, __ATOMIC_RELEASE);
   a->yt_searching = 1;
   a->yt_search_done = 0;
   a->yt_search_err[0] = '\0';
@@ -2078,8 +2081,9 @@ static void play_current(app_t *a) {
   printf("[app] vez de %s: %s\n", singer_name, path);
 
   /* Se for YouTube (yt://), garante o .mp4 no cache local (com tela de progresso se faltar). */
-  char yt_id[12];
-  if (yt_extract_id(path, yt_id)) {
+  char yt_id[12] = "";
+  int is_yt = yt_extract_id(path, yt_id);
+  if (is_yt) {
     char cached[512];
     snprintf(cached, sizeof cached, "%s/%s.mp4", YT_CACHE_DIR, yt_id);
     struct stat cst;
@@ -2104,7 +2108,7 @@ static void play_current(app_t *a) {
           ready = 1;
           break;
         }
-        if (pst == YT_PREFETCH_FAILED) break;
+        if (pst == YT_PREFETCH_FAILED || pst == YT_PREFETCH_IDLE) break;
         if (pct != last_pct) {
           last_pct = pct;
           a->downloading_pct = pct;
@@ -2155,11 +2159,13 @@ static void play_current(app_t *a) {
   a->last_ticker_h = 0;
   a->prepare_cache_key[0] = '\0';
   publish_state(a);
+  if (is_yt) yt_prefetch_set_playing(&a->yt_pre, yt_id);
   prefetch_next_yt(a);
   mixer_ambient_set_allowed(a->mixer, 0);
   playback_result_t r = playback_play(a->win, &a->osd, a->mixer, &overlay, play_path, display,
                                       &a->playing_semitones, &a->volume, &a->cfg.av_offset_ms,
                                       &a->cfg.applause_enabled, error, sizeof error);
+  if (is_yt) yt_prefetch_set_playing(&a->yt_pre, NULL);
   mixer_ambient_set_allowed(a->mixer, 1);
   a->playing_id = 0;
   a->playing_semitones = 0;
