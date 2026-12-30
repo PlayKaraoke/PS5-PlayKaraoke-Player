@@ -20,6 +20,7 @@ typedef enum {
   SV_RES_CLOSE,
   SV_RES_SAVED,
   SV_RES_PICK_SCAN_ROOT,
+  SV_RES_PICK_AMBIENT_FOLDER,
   SV_RES_RESCAN,
   SV_RES_EDIT_PIN,
 } sv_result_t;

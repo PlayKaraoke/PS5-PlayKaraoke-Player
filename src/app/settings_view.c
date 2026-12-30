@@ -20,6 +20,10 @@ typedef enum {
   ITEM_UPCOMING,
   ITEM_QR_PLAYING,
   ITEM_AV_OFFSET,
+  ITEM_APPLAUSE,
+  ITEM_AMBIENT,
+  ITEM_AMBIENT_VOL,
+  ITEM_AMBIENT_SRC,
   ITEM_WIFI_QR,
   ITEM_ADMIN_PIN,
   ITEM_LANG,
@@ -142,6 +146,35 @@ void settings_view_draw(ui_t *ui, const config_t *cfg, settings_view_t *v,
         snprintf(sub, sizeof sub, "%s", TR("+ delays lyrics/video to match Bluetooth speaker", "+ atrasa letra/vídeo para acompanhar caixa Bluetooth"));
         snprintf(val, sizeof val, "%+d ms", cfg->av_offset_ms);
         break;
+      case ITEM_APPLAUSE:
+        label = TR("Automatic applause", "Aplausos automáticos");
+        snprintf(sub, sizeof sub, "%s", TR("Plays applause at the end of each song", "Toca aplausos no final de cada música"));
+        snprintf(val, sizeof val, "%s", cfg->applause_enabled ? TR("ON", "LIGADO") : TR("OFF", "DESLIGADO"));
+        val_bg = cfg->applause_enabled ? UI_BRAND : UI_FIELD;
+        val_fg = cfg->applause_enabled ? 0xFFFFFF : UI_TEXT_2;
+        break;
+      case ITEM_AMBIENT:
+        label = TR("Ambient music between songs", "Música ambiente nos intervalos");
+        snprintf(sub, sizeof sub, "%s", TR("Plays background music while idle or counting down", "Toca música de fundo enquanto ocioso ou na contagem"));
+        snprintf(val, sizeof val, "%s", cfg->ambient_enabled ? TR("ON", "LIGADA") : TR("OFF", "DESLIGADA"));
+        val_bg = cfg->ambient_enabled ? UI_BRAND : UI_FIELD;
+        val_fg = cfg->ambient_enabled ? 0xFFFFFF : UI_TEXT_2;
+        break;
+      case ITEM_AMBIENT_VOL:
+        label = TR("Ambient music volume", "Volume da música ambiente");
+        snprintf(sub, sizeof sub, "%s", TR("Independent level (mutes when main volume is 0%)", "Volume próprio (muta se o volume principal for 0%)"));
+        snprintf(val, sizeof val, "%d%%", cfg->ambient_volume);
+        break;
+      case ITEM_AMBIENT_SRC:
+        label = TR("Ambient music source", "Origem da música ambiente");
+        if (cfg->ambient_use_folder && cfg->ambient_folder[0]) {
+          format_folder(cfg->ambient_folder, sub, sizeof sub);
+          snprintf(val, sizeof val, "%s", TR("USB folder", "Pasta USB"));
+        } else {
+          snprintf(sub, sizeof sub, "%s", TR("5 built-in tracks (press X to pick a USB folder)", "5 faixas embutidas (aperte X para escolher pasta USB)"));
+          snprintf(val, sizeof val, "%s", TR("Built-in", "Embutidas"));
+        }
+        break;
       case ITEM_WIFI_QR:
         label = TR("Wi-Fi QR on home screen", "QR do Wi-Fi na tela inicial");
         if (cfg->wifi_ssid[0])
@@ -236,6 +269,23 @@ sv_result_t settings_view_act(config_t *cfg, settings_view_t *v, sv_action_t act
       cfg->av_offset_ms = next;
       return SV_RES_SAVED;
     }
+    case ITEM_APPLAUSE:
+      cfg->applause_enabled = !cfg->applause_enabled;
+      return SV_RES_SAVED;
+    case ITEM_AMBIENT:
+      cfg->ambient_enabled = !cfg->ambient_enabled;
+      return SV_RES_SAVED;
+    case ITEM_AMBIENT_VOL: {
+      int next = cfg->ambient_volume + dir * 5;
+      if (next > 100) next = (act == SV_CROSS) ? 10 : 100;
+      if (next < 10) next = 10;
+      cfg->ambient_volume = next;
+      return SV_RES_SAVED;
+    }
+    case ITEM_AMBIENT_SRC:
+      if (act == SV_CROSS) return SV_RES_PICK_AMBIENT_FOLDER;
+      cfg->ambient_use_folder = !cfg->ambient_use_folder;
+      return SV_RES_SAVED;
     case ITEM_WIFI_QR:
       cfg->wifi_qr_enabled = !cfg->wifi_qr_enabled;
       return SV_RES_SAVED;

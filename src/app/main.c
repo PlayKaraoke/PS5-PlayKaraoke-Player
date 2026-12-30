@@ -34,6 +34,7 @@
 #include "i18n.h"
 #include "jbuf.h"
 #include "library.h"
+#include "mixer.h"
 #include "osd.h"
 #include "playback.h"
 #include "queue.h"
@@ -89,7 +90,9 @@ typedef struct app {
   SDL_Window *win;
   ui_t ui;
   osd_t osd;
+  mixer_t *mixer;
   config_t cfg;
+  int pick_for_ambient;
   queue_t queue;
   queue_view_t queue_view;
   settings_view_t settings_view;
@@ -252,11 +255,18 @@ static int toast_visible(const app_t *a) {
   return a->toast[0] && (Sint32)(a->toast_until - SDL_GetTicks()) > 0;
 }
 
+static void apply_mixer_config(app_t *a) {
+  if (!a->mixer) return;
+  mixer_ambient_configure(a->mixer, a->cfg.ambient_enabled, a->cfg.ambient_volume,
+                          a->cfg.ambient_use_folder, a->cfg.ambient_folder);
+}
+
 static void save_config(app_t *a) {
   config_clamp(&a->cfg);
   g_lang = a->cfg.lang;
   config_save_file(&a->cfg, CONFIG_FILE);
   if (a->server) server_set_admin_pin(a->server, a->cfg.admin_pin);
+  apply_mixer_config(a);
   a->state_key[0] = '\0';
   a->admin_key[0] = '\0';
 }
@@ -815,7 +825,9 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
         remote->finish = 1;
         cmd_reply(cmd, 200, NULL);
       } else if (strcmp(cmd->arg_str, "applause") == 0) {
-        cmd_reply(cmd, 200, NULL); /* mixer ligado na Fatia 2 */
+        if (remote) remote->trigger_applause = 1;
+        else mixer_play_applause(a->mixer);
+        cmd_reply(cmd, 200, NULL);
       } else {
         cmd_reply(cmd, 400, TR("Unknown action.", "Ação desconhecida."));
       }
@@ -825,6 +837,7 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       int v = cmd->val < 0 ? 0 : cmd->val > 100 ? 100 : cmd->val;
       a->volume = v;
       if (remote) { remote->set_volume = 1; remote->volume = v; }
+      else if (a->mixer) mixer_karaoke_set_volume(a->mixer, v / 100.0f);
       cmd_reply(cmd, 200, NULL);
       break;
     }
@@ -1351,7 +1364,11 @@ static void draw_browser(app_t *a, int picker_mode) {
                          : TR("Choose where your songs are", "Escolha onde estão as músicas"));
   else
     friendly_path(b->path, crumb, sizeof crumb);
-  draw_header(a, picker_mode ? TR("Choose music folder", "Escolher pasta das músicas") : TR("Folders", "Pastas"), crumb);
+  draw_header(a,
+              picker_mode ? (a->pick_for_ambient ? TR("Choose ambient music folder", "Escolher pasta de música ambiente")
+                                                 : TR("Choose music folder", "Escolher pasta das músicas"))
+                          : TR("Folders", "Pastas"),
+              crumb);
 
   ui_card(ui, 64, LIST_Y - 16, UI_W - 128, ROWS * ROW_H + 26, 20);
 
@@ -1389,7 +1406,9 @@ static void draw_browser(app_t *a, int picker_mode) {
 
   if (picker_mode) {
     const ui_button_t bt[] = {BTN_CROSS, BTN_SQUARE, BTN_TRIANGLE, BTN_CIRCLE};
-    const char *const l[] = {TR("Open", "Abrir"), TR("Use this folder", "Usar esta pasta"), TR("All drives", "Todos os HDs"), TR("Back", "Voltar")};
+    const char *const l[] = {TR("Open", "Abrir"), TR("Use this folder", "Usar esta pasta"),
+                             a->pick_for_ambient ? TR("Built-in tracks", "Faixas embutidas") : TR("All drives", "Todos os HDs"),
+                             TR("Back", "Voltar")};
     ui_footer(ui, bt, l, 4);
   } else {
     const bentry_t *sel = browser_selected(b);
@@ -1630,24 +1649,37 @@ static void on_pick_dir(app_t *a, action_t act) {
         show_toast(a, TR("Select a drive or open a folder first.", "Escolha um HD ou abra uma pasta primeiro."));
         break;
       }
-      snprintf(a->cfg.scan_root, sizeof a->cfg.scan_root, "%s", chosen);
-      save_config(a);
       b->dirs_only = 0;
-      if (start_library_scan(a) == 0)
-        show_toast(a, TR("Music folder updated: rescanning...", "Pasta das músicas atualizada: buscando..."));
-      else
-        show_toast(a, TR("Folder saved. Rescan again once current scan finishes.", "Pasta salva. Reescaneie quando a busca atual terminar."));
+      if (a->pick_for_ambient) {
+        snprintf(a->cfg.ambient_folder, sizeof a->cfg.ambient_folder, "%s", chosen);
+        a->cfg.ambient_use_folder = 1;
+        save_config(a);
+        show_toast(a, TR("Ambient music folder updated.", "Pasta de música ambiente atualizada."));
+      } else {
+        snprintf(a->cfg.scan_root, sizeof a->cfg.scan_root, "%s", chosen);
+        save_config(a);
+        if (start_library_scan(a) == 0)
+          show_toast(a, TR("Music folder updated: rescanning...", "Pasta das músicas atualizada: buscando..."));
+        else
+          show_toast(a, TR("Folder saved. Rescan again once current scan finishes.", "Pasta salva. Reescaneie quando a busca atual terminar."));
+      }
       a->state = ST_SETTINGS;
       break;
     }
     case ACT_TRIANGLE:
-      a->cfg.scan_root[0] = '\0';
-      save_config(a);
       b->dirs_only = 0;
-      if (start_library_scan(a) == 0)
-        show_toast(a, TR("Using all drives: rescanning...", "Usando todos os HDs: buscando..."));
-      else
-        show_toast(a, TR("Using all drives saved. Rescan once current scan finishes.", "Todos os HDs salvo. Reescaneie quando a busca atual terminar."));
+      if (a->pick_for_ambient) {
+        a->cfg.ambient_use_folder = 0;
+        save_config(a);
+        show_toast(a, TR("Using built-in ambient tracks.", "Usando faixas ambiente embutidas."));
+      } else {
+        a->cfg.scan_root[0] = '\0';
+        save_config(a);
+        if (start_library_scan(a) == 0)
+          show_toast(a, TR("Using all drives: rescanning...", "Usando todos os HDs: buscando..."));
+        else
+          show_toast(a, TR("Using all drives saved. Rescan once current scan finishes.", "Todos os HDs salvo. Reescaneie quando a busca atual terminar."));
+      }
       a->state = ST_SETTINGS;
       break;
     case ACT_CIRCLE:
@@ -1683,6 +1715,10 @@ static void on_settings(app_t *a, action_t act) {
     save_config(a);
     refresh_wifi_qr(a);
   } else if (r == SV_RES_PICK_SCAN_ROOT) {
+    a->pick_for_ambient = 0;
+    open_dir_picker(a);
+  } else if (r == SV_RES_PICK_AMBIENT_FOLDER) {
+    a->pick_for_ambient = 1;
     open_dir_picker(a);
   } else if (r == SV_RES_RESCAN) {
     if (start_library_scan(a) == 0) show_toast(a, TR("Rescanning library...", "Reescaneando biblioteca..."));
@@ -1775,8 +1811,11 @@ static void play_current(app_t *a) {
   publish_state(a);
   char display[512];
   songinfo_display(&song->info, display, sizeof display);
-  playback_result_t r = playback_play(a->win, &a->osd, &overlay, path, display, &a->playing_semitones,
-                                      &a->volume, &a->cfg.av_offset_ms, error, sizeof error);
+  mixer_ambient_set_allowed(a->mixer, 0);
+  playback_result_t r = playback_play(a->win, &a->osd, a->mixer, &overlay, path, display,
+                                      &a->playing_semitones, &a->volume, &a->cfg.av_offset_ms,
+                                      &a->cfg.applause_enabled, error, sizeof error);
+  mixer_ambient_set_allowed(a->mixer, 1);
   a->playing_id = 0;
   a->playing_semitones = 0;
   a->playing_paused = 0;
@@ -1848,6 +1887,12 @@ int main(void) {
   printf("[app] biblioteca: %d musicas no indice salvo\n", library_load(&a->library, INDEX_FILE));
   start_library_scan(a);
   a->volume = VOLUME_DEFAULT;
+  a->mixer = mixer_init();
+  if (a->mixer) {
+    mixer_karaoke_set_volume(a->mixer, a->volume / 100.0f);
+    apply_mixer_config(a);
+    mixer_ambient_set_allowed(a->mixer, 1);
+  }
   a->state = a->back_state = ST_IDLE;
 
   /* Celulares e admin: servidor, IP offline-first e QRs. */
@@ -1878,7 +1923,8 @@ int main(void) {
       dirty = 0;
     }
 
-    action_t act = poll_action(a, 100);
+    mixer_ambient_tick(a->mixer);
+    action_t act = poll_action(a, mixer_ambient_is_busy(a->mixer) ? 20 : 100);
     if (act == ACT_QUIT) break;
     if (act != ACT_NONE) dirty = 1;
 
@@ -1959,6 +2005,7 @@ int main(void) {
   if (a->ticker_surf) SDL_FreeSurface(a->ticker_surf);
   if (a->prepare_surf) SDL_FreeSurface(a->prepare_surf);
   server_stop(a->server);
+  mixer_free(a->mixer);
   free(a->state_json);
   free(a->admin_json);
   free(a->results);
