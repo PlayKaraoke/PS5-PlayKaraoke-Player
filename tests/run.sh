@@ -19,3 +19,4 @@ run test_library "$APP/library.c" "$APP/songinfo.c"
 run test_config "$APP/config.c" "$APP/i18n.c"
 run test_jbuf "$APP/jbuf.c"
 run test_applause "$APP/applause.c"
+run test_ticker -DTICKER_PURE_ONLY "$APP/ticker.c" "$APP/config.c" "$APP/i18n.c" -lm
