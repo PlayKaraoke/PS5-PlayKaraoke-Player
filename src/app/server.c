@@ -1,7 +1,8 @@
-/* PlayKaraoke PS5 — servidor web para os celulares. Ver server.h. */
+/* PlayKaraoke PS5 — servidor web para os celulares e /admin. Ver server.h. */
 
 #include "server.h"
 #include "i18n.h"
+#include "jbuf.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -29,7 +30,9 @@ struct server {
 
   pthread_mutex_t lock;
   pthread_cond_t cond;
-  char *state; /* último retrato publicado */
+  char *state;       /* último retrato público */
+  char *admin_state; /* último retrato completo do /admin */
+  char admin_pin[8];
   server_cmd_t *head, *tail;
 };
 
@@ -37,22 +40,8 @@ struct server {
 
 void json_append_string(char *out, size_t size, const char *text) {
   size_t o = strlen(out);
-  if (o + 1 >= size) return;
-  out[o++] = '"';
-  for (const unsigned char *p = (const unsigned char *)text; *p && o + 8 < size; p++) {
-    switch (*p) {
-      case '"': out[o++] = '\\'; out[o++] = '"'; break;
-      case '\\': out[o++] = '\\'; out[o++] = '\\'; break;
-      case '\n': out[o++] = '\\'; out[o++] = 'n'; break;
-      case '\r': out[o++] = '\\'; out[o++] = 'r'; break;
-      case '\t': out[o++] = '\\'; out[o++] = 't'; break;
-      default:
-        if (*p < 0x20) o += (size_t)snprintf(out + o, size - o, "\\u%04x", *p);
-        else out[o++] = (char)*p;
-    }
-  }
-  if (o + 1 < size) out[o++] = '"';
-  out[o] = '\0';
+  jbuf_t j = {out, o, size};
+  jbuf_str(&j, text);
 }
 
 void server_client_tag(const char *client, char out[9]) {
@@ -85,11 +74,32 @@ static const char *arg(struct MHD_Connection *conn, const char *name) {
   return v ? v : "";
 }
 
+static int check_pin(server_t *s, struct MHD_Connection *conn) {
+  const char *pin = arg(conn, "pin");
+  pthread_mutex_lock(&s->lock);
+  int ok = s->admin_pin[0] && strcmp(pin, s->admin_pin) == 0;
+  pthread_mutex_unlock(&s->lock);
+  return ok;
+}
+
+static enum MHD_Result reply_unauthorized(struct MHD_Connection *conn) {
+  return reply_json(conn, 401, TR("{\"error\":\"Incorrect PIN.\"}", "{\"error\":\"PIN incorreto.\"}"));
+}
+
 /* ---------- Rotas ---------- */
 
 static enum MHD_Result handle_state(server_t *s, struct MHD_Connection *conn) {
   pthread_mutex_lock(&s->lock);
   char *copy = strdup(s->state ? s->state : "{}");
+  pthread_mutex_unlock(&s->lock);
+  if (!copy) return MHD_NO;
+  return reply(conn, 200, "application/json; charset=utf-8", copy, strlen(copy), MHD_RESPMEM_MUST_FREE);
+}
+
+static enum MHD_Result handle_admin_state(server_t *s, struct MHD_Connection *conn) {
+  if (!check_pin(s, conn)) return reply_unauthorized(conn);
+  pthread_mutex_lock(&s->lock);
+  char *copy = strdup(s->admin_state ? s->admin_state : "{}");
   pthread_mutex_unlock(&s->lock);
   if (!copy) return MHD_NO;
   return reply(conn, 200, "application/json; charset=utf-8", copy, strlen(copy), MHD_RESPMEM_MUST_FREE);
@@ -110,27 +120,29 @@ static enum MHD_Result handle_search(server_t *s, struct MHD_Connection *conn) {
     free(results);
     return MHD_NO;
   }
-  snprintf(json, size, "{\"total\":%d,\"scanning\":%s,\"results\":[", total,
-           s->lib->scanning ? "true" : "false");
+  jbuf_t j;
+  jbuf_init(&j, json, size);
+  jbuf_printf(&j, "{\"total\":%d,\"scanning\":%s,\"results\":[", total,
+              s->lib->scanning ? "true" : "false");
   for (int i = 0; i < n; i++) {
     const char *slash = strrchr(results[i], '/');
     songinfo_t info;
     songinfo_parse(slash ? slash + 1 : results[i], &info);
     size_t len = strlen(results[i]);
     int mp4 = len > 4 && strcasecmp(results[i] + len - 4, ".mp4") == 0;
-    strncat(json, i ? ",{\"path\":" : "{\"path\":", size - strlen(json) - 1);
-    json_append_string(json, size, results[i]);
-    strncat(json, ",\"artist\":", size - strlen(json) - 1);
-    json_append_string(json, size, info.artist);
-    strncat(json, ",\"title\":", size - strlen(json) - 1);
-    json_append_string(json, size, info.title);
-    strncat(json, ",\"code\":", size - strlen(json) - 1);
-    json_append_string(json, size, info.code);
-    strncat(json, mp4 ? ",\"format\":\"MP4\"}" : ",\"format\":\"CDG\"}", size - strlen(json) - 1);
+    jbuf_raw(&j, i ? ",{\"path\":" : "{\"path\":");
+    jbuf_str(&j, results[i]);
+    jbuf_raw(&j, ",\"artist\":");
+    jbuf_str(&j, info.artist);
+    jbuf_raw(&j, ",\"title\":");
+    jbuf_str(&j, info.title);
+    jbuf_raw(&j, ",\"code\":");
+    jbuf_str(&j, info.code);
+    jbuf_raw(&j, mp4 ? ",\"format\":\"MP4\"}" : ",\"format\":\"CDG\"}");
   }
-  strncat(json, "]}", size - strlen(json) - 1);
+  jbuf_raw(&j, "]}");
   free(results);
-  return reply(conn, 200, "application/json; charset=utf-8", json, strlen(json), MHD_RESPMEM_MUST_FREE);
+  return reply(conn, 200, "application/json; charset=utf-8", json, j.len, MHD_RESPMEM_MUST_FREE);
 }
 
 /* Entrega o comando ao app e espera a resposta (até CMD_TIMEOUT_SEC). */
@@ -176,8 +188,30 @@ static enum MHD_Result handle_command(server_t *s, struct MHD_Connection *conn, 
   return run_command(s, conn, cmd);
 }
 
+static enum MHD_Result handle_admin_cmd(server_t *s, struct MHD_Connection *conn, server_cmd_type_t type) {
+  if (!check_pin(s, conn)) return reply_unauthorized(conn);
+  server_cmd_t *cmd = calloc(1, sizeof *cmd);
+  if (!cmd) return MHD_NO;
+  cmd->type = type;
+  snprintf(cmd->name, sizeof cmd->name, "%s", arg(conn, "name"));
+  snprintf(cmd->path, sizeof cmd->path, "%s", arg(conn, "path"));
+  cmd->song_id = atoi(arg(conn, "id"));
+  cmd->semitones = atoi(arg(conn, "semitones"));
+  cmd->singer_id = atoi(arg(conn, "singer_id"));
+  cmd->from = atoi(arg(conn, "from"));
+  cmd->to = atoi(arg(conn, "to"));
+  if (type == CMD_ADMIN_PLAYBACK) snprintf(cmd->arg_str, sizeof cmd->arg_str, "%s", arg(conn, "action"));
+  else if (type == CMD_ADMIN_VOLUME) cmd->val = atoi(arg(conn, "value"));
+  else if (type == CMD_ADMIN_AV_OFFSET) cmd->val = atoi(arg(conn, "ms"));
+  else if (type == CMD_ADMIN_AWAY) cmd->val = atoi(arg(conn, "away"));
+  else if (type == CMD_ADMIN_CONFIG) {
+    snprintf(cmd->arg_str, sizeof cmd->arg_str, "%s", arg(conn, "k"));
+    snprintf(cmd->cfg_val, sizeof cmd->cfg_val, "%s", arg(conn, "v"));
+  }
+  return run_command(s, conn, cmd);
+}
+
 #ifdef PK_DEV_TOOLS
-/* Simula um botão do controle (ou texto do teclado do PS5) para o app. */
 static enum MHD_Result handle_dev_input(struct MHD_Connection *conn) {
   static const struct { const char *name; SDL_GameControllerButton button; } keys[] = {
     {"cross", SDL_CONTROLLER_BUTTON_A},          {"circle", SDL_CONTROLLER_BUTTON_B},
@@ -220,26 +254,38 @@ static enum MHD_Result on_request(void *cls, struct MHD_Connection *conn, const 
   (void)version;
   (void)upload_data;
   server_t *s = cls;
-  /* 1ª chamada: só os cabeçalhos chegaram. */
   static int marker;
   if (!*req_cls) {
     *req_cls = &marker;
     return MHD_YES;
   }
-  if (*upload_data_size) { /* corpo ignorado: os parâmetros vêm na URL */
+  if (*upload_data_size) {
     *upload_data_size = 0;
     return MHD_YES;
   }
 
   int is_get = strcmp(method, "GET") == 0, is_post = strcmp(method, "POST") == 0;
-  if (is_get && (strcmp(url, "/") == 0 || strcmp(url, "/index.html") == 0))
+  if (is_get && (strcmp(url, "/") == 0 || strcmp(url, "/index.html") == 0 || strcmp(url, "/admin") == 0))
     return reply(conn, 200, "text/html; charset=utf-8", s->page, s->page_size, MHD_RESPMEM_PERSISTENT);
   if (is_get && strcmp(url, "/api/state") == 0) return handle_state(s, conn);
   if (is_get && strcmp(url, "/api/search") == 0) return handle_search(s, conn);
+  if (is_get && strcmp(url, "/api/admin/state") == 0) return handle_admin_state(s, conn);
   if (is_post && strcmp(url, "/api/queue") == 0) return handle_command(s, conn, CMD_ADD);
   if (is_post && strcmp(url, "/api/cancel") == 0) return handle_command(s, conn, CMD_CANCEL);
   if (is_post && strcmp(url, "/api/pitch") == 0) return handle_command(s, conn, CMD_PITCH);
   if (is_post && strcmp(url, "/api/finish") == 0) return handle_command(s, conn, CMD_FINISH);
+  if (is_post && strcmp(url, "/api/admin/playback") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_PLAYBACK);
+  if (is_post && strcmp(url, "/api/admin/volume") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_VOLUME);
+  if (is_post && strcmp(url, "/api/admin/pitch") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_PITCH);
+  if (is_post && strcmp(url, "/api/admin/av_offset") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_AV_OFFSET);
+  if (is_post && strcmp(url, "/api/admin/queue/move_singer") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_MOVE_SINGER);
+  if (is_post && strcmp(url, "/api/admin/queue/move_song") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_MOVE_SONG);
+  if (is_post && strcmp(url, "/api/admin/queue/remove_song") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_REMOVE_SONG);
+  if (is_post && strcmp(url, "/api/admin/queue/remove_singer") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_REMOVE_SINGER);
+  if (is_post && strcmp(url, "/api/admin/queue/away") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_AWAY);
+  if (is_post && strcmp(url, "/api/admin/queue/add") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_ADD);
+  if (is_post && strcmp(url, "/api/admin/config") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_CONFIG);
+  if (is_post && strcmp(url, "/api/admin/rescan") == 0) return handle_admin_cmd(s, conn, CMD_ADMIN_RESCAN);
 #ifdef PK_DEV_TOOLS
   if (is_post && strcmp(url, "/api/dev/input") == 0) return handle_dev_input(conn);
   if (is_post && strcmp(url, "/api/dev/shot") == 0) {
@@ -263,17 +309,21 @@ server_t *server_start(int port, library_t *lib, const uint8_t *page, size_t pag
   s->page_size = page_size;
   s->wake = wake;
   s->wake_ctx = wake_ctx;
+  snprintf(s->admin_pin, sizeof s->admin_pin, "1234");
   pthread_mutex_init(&s->lock, NULL);
   pthread_cond_init(&s->cond, NULL);
-  s->daemon = MHD_start_daemon(MHD_USE_INTERNAL_POLLING_THREAD | MHD_USE_THREAD_PER_CONNECTION,
-                               (uint16_t)port, NULL, NULL, on_request, s,
-                               MHD_OPTION_CONNECTION_TIMEOUT, (unsigned)30, MHD_OPTION_END);
+  s->daemon = MHD_start_daemon(MHD_USE_INTERNAL_POLLING_THREAD, (uint16_t)port, NULL, NULL,
+                               on_request, s,
+                               MHD_OPTION_THREAD_POOL_SIZE, (unsigned int)4,
+                               MHD_OPTION_CONNECTION_LIMIT, (unsigned int)64,
+                               MHD_OPTION_CONNECTION_TIMEOUT, (unsigned int)30,
+                               MHD_OPTION_END);
   if (!s->daemon) {
     printf("[server] nao abriu a porta %d\n", port);
     server_stop(s);
     return NULL;
   }
-  printf("[server] ouvindo na porta %d\n", port);
+  printf("[server] ouvindo na porta %d (pool 4 threads)\n", port);
   return s;
 }
 
@@ -285,6 +335,7 @@ void server_stop(server_t *s) {
     free(c);
   }
   free(s->state);
+  free(s->admin_state);
   pthread_cond_destroy(&s->cond);
   pthread_mutex_destroy(&s->lock);
   free(s);
@@ -296,6 +347,22 @@ void server_set_state(server_t *s, const char *json) {
   pthread_mutex_lock(&s->lock);
   free(s->state);
   s->state = copy;
+  pthread_mutex_unlock(&s->lock);
+}
+
+void server_set_admin_state(server_t *s, const char *json) {
+  char *copy = strdup(json);
+  if (!copy) return;
+  pthread_mutex_lock(&s->lock);
+  free(s->admin_state);
+  s->admin_state = copy;
+  pthread_mutex_unlock(&s->lock);
+}
+
+void server_set_admin_pin(server_t *s, const char *pin) {
+  if (!s || !pin) return;
+  pthread_mutex_lock(&s->lock);
+  snprintf(s->admin_pin, sizeof s->admin_pin, "%s", pin);
   pthread_mutex_unlock(&s->lock);
 }
 
