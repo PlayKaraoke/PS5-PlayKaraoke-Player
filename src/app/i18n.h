@@ -21,5 +21,8 @@ void i18n_load(void);
 /* Troca o idioma e salva. */
 void i18n_set(lang_t lang);
 
+/* Registra o salvamento unificado (config.c) para não sobrescrever outras chaves. */
+void i18n_set_saver(void (*fn)(void *ctx), void *ctx);
+
 /* "en" ou "pt" */
 const char *i18n_code(void);

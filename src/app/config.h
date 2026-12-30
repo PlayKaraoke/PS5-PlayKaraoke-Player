@@ -1,0 +1,44 @@
+/* PlayKaraoke PS5 — configurações persistentes (/data/playkaraoke/config.txt). */
+
+#pragma once
+
+#include <stddef.h>
+
+#include "i18n.h"
+
+typedef struct config {
+  lang_t lang;
+  char scan_root[512];
+  int autoplay;
+  int countdown_sec;
+  int songs_per_singer;
+  int ticker_enabled;
+  int ticker_count;
+  char ticker_msg[160];
+  int upcoming_notice;
+  int show_qr_playing;
+  int av_offset_ms;
+  int wifi_qr_enabled;
+  char wifi_ssid[64];
+  char wifi_pass[64];
+  char admin_pin[8];
+  int applause_enabled;
+  int ambient_enabled;
+  int ambient_volume;
+  int ambient_use_folder;
+  char ambient_folder[512];
+} config_t;
+
+void config_defaults(config_t *c);
+void config_clamp(config_t *c);
+int config_valid_pin(const char *pin);
+
+int config_load_file(config_t *c, const char *path);
+int config_save_file(const config_t *c, const char *path);
+
+/* Resolve um caminho USB salvo: se não existir no ponto original, tenta a mesma
+ * subpasta em <usb_prefix>0..7. Devolve 1 se achou em `out`, 0 se fallback. */
+int config_resolve_usb_path(const char *saved, const char *usb_prefix, char *out, size_t out_size);
+
+/* Formata payload padrão WIFI:T:WPA|nopass;S:...;P:...;; com escape. */
+void config_wifi_qr_payload(const char *ssid, const char *pass, char *out, size_t out_size);

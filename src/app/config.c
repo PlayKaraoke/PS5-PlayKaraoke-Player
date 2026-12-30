@@ -1,0 +1,196 @@
+/* PlayKaraoke PS5 — configurações persistentes. Ver config.h. */
+
+#include "config.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+void config_defaults(config_t *c) {
+  memset(c, 0, sizeof *c);
+  c->lang = LANG_EN;
+  c->autoplay = 1;
+  c->countdown_sec = 10;
+  c->songs_per_singer = 5;
+  c->ticker_enabled = 1;
+  c->ticker_count = 3;
+  c->upcoming_notice = 1;
+  c->show_qr_playing = 1;
+  c->av_offset_ms = 0;
+  c->wifi_qr_enabled = 0;
+  snprintf(c->admin_pin, sizeof c->admin_pin, "1234");
+  c->applause_enabled = 1;
+  c->ambient_enabled = 1;
+  c->ambient_volume = 35;
+  c->ambient_use_folder = 0;
+}
+
+int config_valid_pin(const char *pin) {
+  if (!pin) return 0;
+  for (int i = 0; i < 4; i++)
+    if (!isdigit((unsigned char)pin[i])) return 0;
+  return pin[4] == '\0';
+}
+
+static int in_set(int v, const int *set, int n) {
+  for (int i = 0; i < n; i++)
+    if (set[i] == v) return 1;
+  return 0;
+}
+
+void config_clamp(config_t *c) {
+  static const int countdowns[] = {5, 10, 15, 20, 30};
+  static const int limits[] = {1, 2, 3, 5};
+  c->lang = c->lang == LANG_PT ? LANG_PT : LANG_EN;
+  c->autoplay = c->autoplay ? 1 : 0;
+  if (!in_set(c->countdown_sec, countdowns, 5)) c->countdown_sec = 10;
+  if (!in_set(c->songs_per_singer, limits, 4)) c->songs_per_singer = 5;
+  c->ticker_enabled = c->ticker_enabled ? 1 : 0;
+  if (c->ticker_count < 2) c->ticker_count = 2;
+  if (c->ticker_count > 5) c->ticker_count = 5;
+  c->upcoming_notice = c->upcoming_notice ? 1 : 0;
+  c->show_qr_playing = c->show_qr_playing ? 1 : 0;
+  if (c->av_offset_ms < -200) c->av_offset_ms = -200;
+  if (c->av_offset_ms > 600) c->av_offset_ms = 600;
+  c->av_offset_ms = ((c->av_offset_ms + (c->av_offset_ms >= 0 ? 12 : -12)) / 25) * 25;
+  c->wifi_qr_enabled = c->wifi_qr_enabled ? 1 : 0;
+  if (!config_valid_pin(c->admin_pin)) snprintf(c->admin_pin, sizeof c->admin_pin, "1234");
+  c->applause_enabled = c->applause_enabled ? 1 : 0;
+  c->ambient_enabled = c->ambient_enabled ? 1 : 0;
+  if (c->ambient_volume < 10) c->ambient_volume = 10;
+  if (c->ambient_volume > 100) c->ambient_volume = 100;
+  c->ambient_volume = ((c->ambient_volume + 2) / 5) * 5;
+  c->ambient_use_folder = c->ambient_use_folder ? 1 : 0;
+}
+
+static void strip_eol(char *s) {
+  size_t n = strlen(s);
+  while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r')) s[--n] = '\0';
+}
+
+static void copy_clean(char *dst, size_t size, const char *src) {
+  size_t o = 0;
+  for (; *src && o + 1 < size; src++)
+    if (*src != '\r' && *src != '\n') dst[o++] = *src;
+  dst[o] = '\0';
+}
+
+int config_load_file(config_t *c, const char *path) {
+  config_defaults(c);
+  FILE *f = fopen(path, "r");
+  if (!f) return -1;
+  char line[1024];
+  while (fgets(line, sizeof line, f)) {
+    strip_eol(line);
+    char *eq = strchr(line, '=');
+    if (!eq) continue;
+    *eq = '\0';
+    const char *k = line, *v = eq + 1;
+    if (strcmp(k, "lang") == 0) c->lang = strncmp(v, "pt", 2) == 0 ? LANG_PT : LANG_EN;
+    else if (strcmp(k, "scan_root") == 0) copy_clean(c->scan_root, sizeof c->scan_root, v);
+    else if (strcmp(k, "autoplay") == 0) c->autoplay = atoi(v);
+    else if (strcmp(k, "countdown_sec") == 0) c->countdown_sec = atoi(v);
+    else if (strcmp(k, "songs_per_singer") == 0) c->songs_per_singer = atoi(v);
+    else if (strcmp(k, "ticker_enabled") == 0) c->ticker_enabled = atoi(v);
+    else if (strcmp(k, "ticker_count") == 0) c->ticker_count = atoi(v);
+    else if (strcmp(k, "ticker_msg") == 0) copy_clean(c->ticker_msg, sizeof c->ticker_msg, v);
+    else if (strcmp(k, "upcoming_notice") == 0) c->upcoming_notice = atoi(v);
+    else if (strcmp(k, "show_qr_playing") == 0) c->show_qr_playing = atoi(v);
+    else if (strcmp(k, "av_offset_ms") == 0) c->av_offset_ms = atoi(v);
+    else if (strcmp(k, "wifi_qr_enabled") == 0) c->wifi_qr_enabled = atoi(v);
+    else if (strcmp(k, "wifi_ssid") == 0) copy_clean(c->wifi_ssid, sizeof c->wifi_ssid, v);
+    else if (strcmp(k, "wifi_pass") == 0) copy_clean(c->wifi_pass, sizeof c->wifi_pass, v);
+    else if (strcmp(k, "admin_pin") == 0) copy_clean(c->admin_pin, sizeof c->admin_pin, v);
+    else if (strcmp(k, "applause_enabled") == 0) c->applause_enabled = atoi(v);
+    else if (strcmp(k, "ambient_enabled") == 0) c->ambient_enabled = atoi(v);
+    else if (strcmp(k, "ambient_volume") == 0) c->ambient_volume = atoi(v);
+    else if (strcmp(k, "ambient_source") == 0) c->ambient_use_folder = strcmp(v, "folder") == 0;
+    else if (strcmp(k, "ambient_folder") == 0) copy_clean(c->ambient_folder, sizeof c->ambient_folder, v);
+  }
+  fclose(f);
+  config_clamp(c);
+  return 0;
+}
+
+int config_save_file(const config_t *c, const char *path) {
+  config_t copy = *c;
+  config_clamp(&copy);
+  char tmp[1024];
+  snprintf(tmp, sizeof tmp, "%s.tmp", path);
+  FILE *f = fopen(tmp, "w");
+  if (!f) return -1;
+  fprintf(f, "lang=%s\n", copy.lang == LANG_PT ? "pt" : "en");
+  fprintf(f, "scan_root=%s\n", copy.scan_root);
+  fprintf(f, "autoplay=%d\n", copy.autoplay);
+  fprintf(f, "countdown_sec=%d\n", copy.countdown_sec);
+  fprintf(f, "songs_per_singer=%d\n", copy.songs_per_singer);
+  fprintf(f, "ticker_enabled=%d\n", copy.ticker_enabled);
+  fprintf(f, "ticker_count=%d\n", copy.ticker_count);
+  fprintf(f, "ticker_msg=%s\n", copy.ticker_msg);
+  fprintf(f, "upcoming_notice=%d\n", copy.upcoming_notice);
+  fprintf(f, "show_qr_playing=%d\n", copy.show_qr_playing);
+  fprintf(f, "av_offset_ms=%d\n", copy.av_offset_ms);
+  fprintf(f, "wifi_qr_enabled=%d\n", copy.wifi_qr_enabled);
+  fprintf(f, "wifi_ssid=%s\n", copy.wifi_ssid);
+  fprintf(f, "wifi_pass=%s\n", copy.wifi_pass);
+  fprintf(f, "admin_pin=%s\n", copy.admin_pin);
+  fprintf(f, "applause_enabled=%d\n", copy.applause_enabled);
+  fprintf(f, "ambient_enabled=%d\n", copy.ambient_enabled);
+  fprintf(f, "ambient_volume=%d\n", copy.ambient_volume);
+  fprintf(f, "ambient_source=%s\n", copy.ambient_use_folder ? "folder" : "builtin");
+  fprintf(f, "ambient_folder=%s\n", copy.ambient_folder);
+  if (fclose(f) != 0) {
+    unlink(tmp);
+    return -1;
+  }
+  if (rename(tmp, path) != 0) {
+    unlink(tmp);
+    return -1;
+  }
+  return 0;
+}
+
+int config_resolve_usb_path(const char *saved, const char *usb_prefix, char *out, size_t out_size) {
+  if (!saved || !saved[0]) return 0;
+  if (access(saved, R_OK) == 0) {
+    snprintf(out, out_size, "%s", saved);
+    return 1;
+  }
+  if (!usb_prefix || !usb_prefix[0]) return 0;
+  size_t plen = strlen(usb_prefix);
+  if (strncmp(saved, usb_prefix, plen) != 0) return 0;
+  if (saved[plen] < '0' || saved[plen] > '7') return 0;
+  if (saved[plen + 1] != '/' && saved[plen + 1] != '\0') return 0;
+  const char *suffix = saved + plen + 1;
+  for (int d = 0; d < 8; d++) {
+    snprintf(out, out_size, "%s%d%s", usb_prefix, d, suffix);
+    if (access(out, R_OK) == 0) return 1;
+  }
+  out[0] = '\0';
+  return 0;
+}
+
+static size_t append_wifi_escaped(char *out, size_t o, size_t size, const char *s) {
+  for (; *s && o + 2 < size; s++) {
+    if (*s == '\\' || *s == ';' || *s == ',' || *s == ':' || *s == '"') out[o++] = '\\';
+    out[o++] = *s;
+  }
+  out[o] = '\0';
+  return o;
+}
+
+void config_wifi_qr_payload(const char *ssid, const char *pass, char *out, size_t out_size) {
+  if (!out || out_size == 0) return;
+  int has_pass = pass && pass[0];
+  size_t o = (size_t)snprintf(out, out_size, "WIFI:T:%s;S:", has_pass ? "WPA" : "nopass");
+  if (o >= out_size) o = out_size - 1;
+  o = append_wifi_escaped(out, o, out_size, ssid ? ssid : "");
+  if (has_pass) {
+    o += (size_t)snprintf(out + o, out_size - o, ";P:");
+    if (o >= out_size) o = out_size - 1;
+    o = append_wifi_escaped(out, o, out_size, pass);
+  }
+  snprintf(out + o, out_size - o, ";;");
+}

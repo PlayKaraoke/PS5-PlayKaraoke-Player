@@ -16,3 +16,4 @@ run() {
 run test_songinfo "$APP/songinfo.c"
 run test_queue "$APP/queue.c" "$APP/songinfo.c"
 run test_library "$APP/library.c" "$APP/songinfo.c"
+run test_config "$APP/config.c" "$APP/i18n.c"

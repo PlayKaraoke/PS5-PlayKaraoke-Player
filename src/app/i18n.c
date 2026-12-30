@@ -6,6 +6,13 @@
 #include <string.h>
 
 lang_t g_lang = LANG_EN;
+static void (*g_saver)(void *ctx);
+static void *g_saver_ctx;
+
+void i18n_set_saver(void (*fn)(void *ctx), void *ctx) {
+  g_saver = fn;
+  g_saver_ctx = ctx;
+}
 
 void i18n_load(void) {
   FILE *f = fopen(CONFIG_FILE, "r");
@@ -18,6 +25,10 @@ void i18n_load(void) {
 
 void i18n_set(lang_t lang) {
   g_lang = lang;
+  if (g_saver) {
+    g_saver(g_saver_ctx);
+    return;
+  }
   FILE *f = fopen(CONFIG_FILE, "w");
   if (!f) return;
   fprintf(f, "lang=%s\n", i18n_code());
