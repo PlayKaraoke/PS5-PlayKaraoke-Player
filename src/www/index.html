@@ -990,6 +990,7 @@ $('finish').onclick = async () => {
 
 /* ---------- Render & Ações Admin ---------- */
 let adminInputsInit = false;
+let adminPollGen = 0;
 const draggingRanges = new Set();
 function renderAdmin() {
   if (!adminState || !adminMode) return;
@@ -1136,9 +1137,11 @@ function renderAdmin() {
 }
 
 async function admAct(path, p, msg) {
+  adminPollGen++;
   try {
     await adminApi('POST', path, p);
     if (msg) toast(msg);
+    adminPollGen++;
     schedulePoll(0);
     return true;
   } catch (e) { toast(e.message, true); return false; }
@@ -1175,15 +1178,22 @@ $('adm-bt-zero').onclick = () => setBtOffset(0);
 
 function bindRangeDrag(id, onInput, onCommit) {
   const el = $(id);
-  const start = () => draggingRanges.add(id);
-  const stop = () => draggingRanges.delete(id);
+  let active = false;
+  const start = () => { active = true; draggingRanges.add(id); };
+  const release = () => { if (!active) return; active = false; draggingRanges.delete(id); };
   el.addEventListener('pointerdown', start);
   el.addEventListener('touchstart', start, { passive: true });
-  el.addEventListener('pointerup', stop);
-  el.addEventListener('pointercancel', stop);
-  el.addEventListener('touchend', stop);
-  el.oninput = (e) => onInput(e.target.value);
-  el.onchange = (e) => { stop(); onCommit(e.target.value); };
+  el.addEventListener('pointercancel', release);
+  el.addEventListener('touchcancel', release);
+  window.addEventListener('pointerup', release);
+  window.addEventListener('touchend', release);
+  window.addEventListener('blur', release);
+  el.oninput = (e) => { active = true; draggingRanges.add(id); onInput(e.target.value); };
+  el.onchange = async (e) => {
+    active = false;
+    draggingRanges.add(id);
+    try { await onCommit(e.target.value); } finally { draggingRanges.delete(id); }
+  };
 }
 
 document.querySelectorAll('[data-cfg-bool]').forEach((b) => {
@@ -1285,7 +1295,10 @@ async function poll() {
   let nextMs = 1500;
   try {
     if (adminMode) {
-      adminState = await adminApi('GET', '/api/admin/state');
+      const gen = adminPollGen;
+      const next = await adminApi('GET', '/api/admin/state');
+      if (gen !== adminPollGen) { schedulePoll(150); return; }
+      adminState = next;
       $('admin-offline').classList.add('hidden');
       if (!chosenLang && adminState.lang && adminState.lang !== lang) { lang = adminState.lang; applyLang(); }
       else renderAdmin();

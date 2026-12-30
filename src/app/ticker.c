@@ -204,7 +204,7 @@ int ticker_sync(ticker_t *t, const config_t *cfg, const char *const *names,
   }
   int show = cfg->ticker_enabled && has_any;
 
-  char key[1536];
+  char key[2048];
   snprintf(key, sizeof key,
            "%d|%d|%d|%d|%s|%s|%s|%d|%d|%s|%d|%s|%s|%d|%s|%s|%d|%s|%s",
            show, (int)lang, cfg->ticker_size, cfg->ticker_speed,
@@ -252,7 +252,7 @@ int ticker_sync(ticker_t *t, const config_t *cfg, const char *const *names,
   }
 
   /* 2. Avisos livres (até 3) com *negrito* */
-  char trimmed_copy[3][256];
+  char trimmed_copy[3][512];
   for (int i = 0; i < 3; i++) {
     if (!cfg->ticker_text_on[i] || t_len[i] == 0) continue;
     size_t clen = t_len[i] < sizeof trimmed_copy[i] - 1 ? t_len[i] : sizeof trimmed_copy[i] - 1;

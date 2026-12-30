@@ -134,10 +134,29 @@ static void strip_eol(char *s) {
   while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r')) s[--n] = '\0';
 }
 
-static void copy_clean(char *dst, size_t size, const char *src) {
+void config_copy_utf8_clean(char *dst, size_t size, const char *src) {
+  if (!dst || size == 0) return;
+  if (!src) { dst[0] = '\0'; return; }
   size_t o = 0;
-  for (; *src && o + 1 < size; src++)
-    if (*src != '\r' && *src != '\n') dst[o++] = *src;
+  const unsigned char *p = (const unsigned char *)src;
+  while (*p && o + 1 < size) {
+    if (*p == '\r' || *p == '\n') { p++; continue; }
+    if (*p >= 0x80u && (*p < 0xC2u || *p > 0xF4u)) { p++; continue; }
+    size_t clen = 1;
+    if ((*p & 0xE0u) == 0xC0u) clen = 2;
+    else if ((*p & 0xF0u) == 0xE0u) clen = 3;
+    else if ((*p & 0xF8u) == 0xF0u) clen = 4;
+    size_t avail = 1;
+    while (avail < clen && (p[avail] & 0xC0u) == 0x80u) avail++;
+    if (avail < clen) {
+      /* Byte solto/inválido na entrada: pula sem quebrar UTF-8. */
+      p += avail;
+      continue;
+    }
+    if (o + clen >= size) break;
+    for (size_t k = 0; k < clen; k++) dst[o++] = (char)p[k];
+    p += clen;
+  }
   dst[o] = '\0';
 }
 
@@ -146,7 +165,7 @@ int config_load_file(config_t *c, const char *path) {
   FILE *f = fopen(path, "r");
   if (!f) return -1;
   char line[1024];
-  char legacy_msg[256] = "";
+  char legacy_msg[512] = "";
   int seen_text1 = 0;
   while (fgets(line, sizeof line, f)) {
     strip_eol(line);
@@ -155,43 +174,43 @@ int config_load_file(config_t *c, const char *path) {
     *eq = '\0';
     const char *k = line, *v = eq + 1;
     if (strcmp(k, "lang") == 0) c->lang = strncmp(v, "pt", 2) == 0 ? LANG_PT : LANG_EN;
-    else if (strcmp(k, "scan_root") == 0) copy_clean(c->scan_root, sizeof c->scan_root, v);
+    else if (strcmp(k, "scan_root") == 0) config_copy_utf8_clean(c->scan_root, sizeof c->scan_root, v);
     else if (strcmp(k, "autoplay") == 0) c->autoplay = atoi(v);
     else if (strcmp(k, "countdown_sec") == 0) c->countdown_sec = atoi(v);
     else if (strcmp(k, "songs_per_singer") == 0) c->songs_per_singer = atoi(v);
     else if (strcmp(k, "ticker_enabled") == 0) c->ticker_enabled = atoi(v);
     else if (strcmp(k, "ticker_upcoming") == 0) c->ticker_upcoming = atoi(v);
     else if (strcmp(k, "ticker_count") == 0) c->ticker_count = atoi(v);
-    else if (strcmp(k, "ticker_upcoming_color") == 0) copy_clean(c->ticker_upcoming_color, sizeof c->ticker_upcoming_color, v);
+    else if (strcmp(k, "ticker_upcoming_color") == 0) config_copy_utf8_clean(c->ticker_upcoming_color, sizeof c->ticker_upcoming_color, v);
     else if (strcmp(k, "ticker_text1_on") == 0) { c->ticker_text_on[0] = atoi(v); seen_text1 = 1; }
     else if (strcmp(k, "ticker_text2_on") == 0) c->ticker_text_on[1] = atoi(v);
     else if (strcmp(k, "ticker_text3_on") == 0) c->ticker_text_on[2] = atoi(v);
-    else if (strcmp(k, "ticker_text1") == 0) { copy_clean(c->ticker_text[0], sizeof c->ticker_text[0], v); seen_text1 = 1; }
-    else if (strcmp(k, "ticker_text2") == 0) copy_clean(c->ticker_text[1], sizeof c->ticker_text[1], v);
-    else if (strcmp(k, "ticker_text3") == 0) copy_clean(c->ticker_text[2], sizeof c->ticker_text[2], v);
-    else if (strcmp(k, "ticker_text1_color") == 0) copy_clean(c->ticker_text_color[0], sizeof c->ticker_text_color[0], v);
-    else if (strcmp(k, "ticker_text2_color") == 0) copy_clean(c->ticker_text_color[1], sizeof c->ticker_text_color[1], v);
-    else if (strcmp(k, "ticker_text3_color") == 0) copy_clean(c->ticker_text_color[2], sizeof c->ticker_text_color[2], v);
-    else if (strcmp(k, "ticker_bg") == 0) copy_clean(c->ticker_bg, sizeof c->ticker_bg, v);
+    else if (strcmp(k, "ticker_text1") == 0) { config_copy_utf8_clean(c->ticker_text[0], sizeof c->ticker_text[0], v); seen_text1 = 1; }
+    else if (strcmp(k, "ticker_text2") == 0) config_copy_utf8_clean(c->ticker_text[1], sizeof c->ticker_text[1], v);
+    else if (strcmp(k, "ticker_text3") == 0) config_copy_utf8_clean(c->ticker_text[2], sizeof c->ticker_text[2], v);
+    else if (strcmp(k, "ticker_text1_color") == 0) config_copy_utf8_clean(c->ticker_text_color[0], sizeof c->ticker_text_color[0], v);
+    else if (strcmp(k, "ticker_text2_color") == 0) config_copy_utf8_clean(c->ticker_text_color[1], sizeof c->ticker_text_color[1], v);
+    else if (strcmp(k, "ticker_text3_color") == 0) config_copy_utf8_clean(c->ticker_text_color[2], sizeof c->ticker_text_color[2], v);
+    else if (strcmp(k, "ticker_bg") == 0) config_copy_utf8_clean(c->ticker_bg, sizeof c->ticker_bg, v);
     else if (strcmp(k, "ticker_size") == 0) c->ticker_size = config_parse_ticker_size(v);
     else if (strcmp(k, "ticker_speed") == 0) c->ticker_speed = atoi(v);
-    else if (strcmp(k, "ticker_msg") == 0) copy_clean(legacy_msg, sizeof legacy_msg, v);
+    else if (strcmp(k, "ticker_msg") == 0) config_copy_utf8_clean(legacy_msg, sizeof legacy_msg, v);
     else if (strcmp(k, "upcoming_notice") == 0) c->upcoming_notice = atoi(v);
     else if (strcmp(k, "show_qr_playing") == 0) c->show_qr_playing = atoi(v);
     else if (strcmp(k, "av_offset_ms") == 0) c->av_offset_ms = atoi(v);
     else if (strcmp(k, "wifi_qr_enabled") == 0) c->wifi_qr_enabled = atoi(v);
-    else if (strcmp(k, "wifi_ssid") == 0) copy_clean(c->wifi_ssid, sizeof c->wifi_ssid, v);
-    else if (strcmp(k, "wifi_pass") == 0) copy_clean(c->wifi_pass, sizeof c->wifi_pass, v);
-    else if (strcmp(k, "admin_pin") == 0) copy_clean(c->admin_pin, sizeof c->admin_pin, v);
+    else if (strcmp(k, "wifi_ssid") == 0) config_copy_utf8_clean(c->wifi_ssid, sizeof c->wifi_ssid, v);
+    else if (strcmp(k, "wifi_pass") == 0) config_copy_utf8_clean(c->wifi_pass, sizeof c->wifi_pass, v);
+    else if (strcmp(k, "admin_pin") == 0) config_copy_utf8_clean(c->admin_pin, sizeof c->admin_pin, v);
     else if (strcmp(k, "applause_enabled") == 0) c->applause_enabled = atoi(v);
     else if (strcmp(k, "ambient_enabled") == 0) c->ambient_enabled = atoi(v);
     else if (strcmp(k, "ambient_volume") == 0) c->ambient_volume = atoi(v);
     else if (strcmp(k, "ambient_source") == 0) c->ambient_use_folder = strcmp(v, "folder") == 0;
-    else if (strcmp(k, "ambient_folder") == 0) copy_clean(c->ambient_folder, sizeof c->ambient_folder, v);
+    else if (strcmp(k, "ambient_folder") == 0) config_copy_utf8_clean(c->ambient_folder, sizeof c->ambient_folder, v);
   }
   fclose(f);
   if (!seen_text1 && legacy_msg[0]) {
-    snprintf(c->ticker_text[0], sizeof c->ticker_text[0], "%s", legacy_msg);
+    config_copy_utf8_clean(c->ticker_text[0], sizeof c->ticker_text[0], legacy_msg);
     c->ticker_text_on[0] = 1;
   }
   config_clamp(c);

@@ -122,7 +122,7 @@ typedef struct app {
   char *state_json;
   char *admin_json;
   char state_key[128];
-  char admin_key[1536];
+  char admin_key[2048];
 
   /* overlays pré-renderizados em cache (zero alocação por quadro de vídeo) */
   SDL_Surface *qr_surf;
@@ -662,7 +662,7 @@ static void publish_state(app_t *a) {
     server_set_state(a->server, a->state_json);
   }
 
-  char akey[1536];
+  char akey[2048];
   snprintf(akey, sizeof akey,
            "%s|%d|%d|%d|%d|%d|%s|%d|%s|%s|%d|%s|%s|%d|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s",
            key, a->library.scanning, library_count(&a->library),
@@ -990,9 +990,9 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       } else if (strcmp(k, "ticker_text1_on") == 0) a->cfg.ticker_text_on[0] = atoi(v) ? 1 : 0;
       else if (strcmp(k, "ticker_text2_on") == 0) a->cfg.ticker_text_on[1] = atoi(v) ? 1 : 0;
       else if (strcmp(k, "ticker_text3_on") == 0) a->cfg.ticker_text_on[2] = atoi(v) ? 1 : 0;
-      else if (strcmp(k, "ticker_text1") == 0) snprintf(a->cfg.ticker_text[0], sizeof a->cfg.ticker_text[0], "%s", v);
-      else if (strcmp(k, "ticker_text2") == 0) snprintf(a->cfg.ticker_text[1], sizeof a->cfg.ticker_text[1], "%s", v);
-      else if (strcmp(k, "ticker_text3") == 0) snprintf(a->cfg.ticker_text[2], sizeof a->cfg.ticker_text[2], "%s", v);
+      else if (strcmp(k, "ticker_text1") == 0) config_copy_utf8_clean(a->cfg.ticker_text[0], sizeof a->cfg.ticker_text[0], v);
+      else if (strcmp(k, "ticker_text2") == 0) config_copy_utf8_clean(a->cfg.ticker_text[1], sizeof a->cfg.ticker_text[1], v);
+      else if (strcmp(k, "ticker_text3") == 0) config_copy_utf8_clean(a->cfg.ticker_text[2], sizeof a->cfg.ticker_text[2], v);
       else if (strcmp(k, "ticker_text1_color") == 0 || strcmp(k, "ticker_text2_color") == 0 ||
                strcmp(k, "ticker_text3_color") == 0) {
         if (!config_valid_hex_color(v)) { cmd_reply(cmd, 400, TR("Invalid color.", "Cor inválida.")); break; }
@@ -1004,7 +1004,7 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       } else if (strcmp(k, "ticker_size") == 0) a->cfg.ticker_size = config_parse_ticker_size(v);
       else if (strcmp(k, "ticker_speed") == 0) a->cfg.ticker_speed = atoi(v);
       else if (strcmp(k, "ticker_msg") == 0) {
-        snprintf(a->cfg.ticker_text[0], sizeof a->cfg.ticker_text[0], "%s", v);
+        config_copy_utf8_clean(a->cfg.ticker_text[0], sizeof a->cfg.ticker_text[0], v);
         a->cfg.ticker_text_on[0] = v[0] != '\0';
       }
       else if (strcmp(k, "upcoming_notice") == 0) a->cfg.upcoming_notice = atoi(v) ? 1 : 0;

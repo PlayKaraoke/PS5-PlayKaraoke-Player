@@ -54,7 +54,7 @@ typedef struct ticker {
   uint32_t start_ms;
   uint32_t last_draw_ms;
   int dirty;
-  char cache_key[1536];
+  char cache_key[2048];
 } ticker_t;
 
 void ticker_init(ticker_t *t);

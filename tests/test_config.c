@@ -213,6 +213,27 @@ int main(void) {
   CHECK(strchr(loaded.ticker_text[0], '\n') == NULL && strchr(loaded.ticker_text[0], '\r') == NULL,
         "newlines stripped from saved string fields");
 
+  /* 4c. Regressão Critical #1: UTF-8 multi-byte nao corta no meio e suporta 200 chars acentuados */
+  char utf8_200[405];
+  for (int i = 0; i < 200; i++) {
+    utf8_200[i * 2] = (char)0xC3;
+    utf8_200[i * 2 + 1] = (char)0xA3; /* 'ã' = 2 bytes */
+  }
+  utf8_200[400] = '\0';
+  config_defaults(&c);
+  config_copy_utf8_clean(c.ticker_text[0], sizeof c.ticker_text[0], utf8_200);
+  c.ticker_text_on[0] = 1;
+  CHECK(strlen(c.ticker_text[0]) == 400, "200 accented UTF-8 chars (400 bytes) fit without truncation");
+  CHECK(config_save_file(&c, path) == 0 && config_load_file(&loaded, path) == 0, "save/load 400-byte UTF-8 ok");
+  CHECK(strcmp(loaded.ticker_text[0], utf8_200) == 0, "400-byte UTF-8 ticker_text survives roundtrip");
+
+  char cut[6];
+  config_copy_utf8_clean(cut, sizeof cut, "a\xC3\xA3\xC3\xA3\xC3\xA3"); /* 1 + 2 + 2 = 5 fits in 6; next 2-byte would split */
+  CHECK(strcmp(cut, "a\xC3\xA3\xC3\xA3") == 0, "exact UTF-8 fit keeps full codepoints");
+  char cut_odd[5];
+  config_copy_utf8_clean(cut_odd, sizeof cut_odd, "a\xC3\xA3\xC3\xA3"); /* max 4 bytes: 'a'(1) + 'ã'(2) = 3, stops before splitting 2nd 'ã' */
+  CHECK(strcmp(cut_odd, "a\xC3\xA3") == 0, "UTF-8 truncation never emits dangling lead byte");
+
   /* 5. Wi-Fi QR payload escaping */
   char qr[256];
   config_wifi_qr_payload("Festa;Jorge:1", "a\\b,\"c\"", qr, sizeof qr);

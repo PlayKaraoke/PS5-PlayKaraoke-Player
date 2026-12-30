@@ -18,7 +18,7 @@ typedef struct config {
   int ticker_count;
   char ticker_upcoming_color[8];
   int ticker_text_on[3];
-  char ticker_text[3][256];
+  char ticker_text[3][512];
   char ticker_text_color[3][8];
   char ticker_bg[8];
   int ticker_size;  /* 0=small, 1=medium, 2=large, 3=xlarge */
@@ -45,6 +45,7 @@ uint32_t config_parse_hex_color(const char *s, uint32_t fallback);
 void config_normalize_hex_color(char dst[8], const char *fallback);
 int config_parse_ticker_size(const char *s);
 const char *config_ticker_size_name(int size);
+void config_copy_utf8_clean(char *dst, size_t size, const char *src);
 
 int config_load_file(config_t *c, const char *path);
 int config_save_file(const config_t *c, const char *path);

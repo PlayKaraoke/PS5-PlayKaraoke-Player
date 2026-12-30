@@ -2,6 +2,7 @@
 
 #include "server.h"
 #include "i18n.h"
+#include "config.h"
 #include "jbuf.h"
 
 #include <errno.h>
@@ -206,7 +207,7 @@ static enum MHD_Result handle_admin_cmd(server_t *s, struct MHD_Connection *conn
   else if (type == CMD_ADMIN_AWAY) cmd->val = atoi(arg(conn, "away"));
   else if (type == CMD_ADMIN_CONFIG) {
     snprintf(cmd->arg_str, sizeof cmd->arg_str, "%s", arg(conn, "k"));
-    snprintf(cmd->cfg_val, sizeof cmd->cfg_val, "%s", arg(conn, "v"));
+    config_copy_utf8_clean(cmd->cfg_val, sizeof cmd->cfg_val, arg(conn, "v"));
   }
   return run_command(s, conn, cmd);
 }

@@ -369,6 +369,19 @@ void player_set_hidden(player_t *p, int hidden) {
 
 int player_redraw(player_t *p) {
   if (!p->last) return 0;
+  /* Limpa margens pretas (letterbox/pillarbox) para apagar restos de overlays/barra reduzida. */
+  if (p->dst_y > 0) {
+    SDL_Rect top = {0, 0, p->surface->w, p->dst_y};
+    SDL_Rect bot = {0, p->dst_y + p->dst_h, p->surface->w, p->surface->h - (p->dst_y + p->dst_h)};
+    SDL_FillRect(p->surface, &top, 0);
+    if (bot.h > 0) SDL_FillRect(p->surface, &bot, 0);
+  }
+  if (p->dst_x > 0) {
+    SDL_Rect left = {0, p->dst_y, p->dst_x, p->dst_h};
+    SDL_Rect right = {p->dst_x + p->dst_w, p->dst_y, p->surface->w - (p->dst_x + p->dst_w), p->dst_h};
+    SDL_FillRect(p->surface, &left, 0);
+    if (right.w > 0) SDL_FillRect(p->surface, &right, 0);
+  }
   draw_frame(p, p->last);
   return 1;
 }

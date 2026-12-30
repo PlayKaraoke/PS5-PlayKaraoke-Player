@@ -42,7 +42,7 @@ typedef struct server_cmd {
   int from, to;
   int val;
   char arg_str[32];
-  char cfg_val[256];
+  char cfg_val[512];
 
   /* resposta, preenchida pelo app */
   int status;     /* HTTP: 200, 400, 401, 403, 409... */
