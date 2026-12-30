@@ -14,11 +14,18 @@
 
 #include "osd.h"
 
-/* Pedidos de fora (celular) para a música que está tocando. */
+/* Pedidos de fora (celular/admin) para a música que está tocando. */
 typedef struct playback_remote {
   int set_pitch; /* 1 = mudar o tom para `semitones` */
   int semitones;
-  int finish;    /* 1 = terminar a música */
+  int finish;    /* 1 = terminar a música (consome) */
+  int skip_turn; /* 1 = pular a vez (sem consumir a música) */
+  int toggle_pause;
+  int restart;
+  int set_volume;
+  int volume;
+  int set_av_offset;
+  int av_offset_ms;
 } playback_remote_t;
 
 /* Ganchos do app durante a música: a tela que abre por cima com OPTIONS (a
@@ -30,19 +37,20 @@ typedef struct playback_overlay {
   int (*event)(void *ctx, const SDL_Event *e); /* devolve 1 para fechar */
   int (*animating)(void *ctx);                 /* algo some sozinho: redesenhar */
   void (*tick)(void *ctx, playback_remote_t *remote);
-  void (*decorate)(void *ctx); /* desenha por cima da música (ex.: QR code) */
+  void (*decorate)(void *ctx); /* desenha por cima da música (QR, barra inferior, avisos) */
+  int (*decorate_dirty)(void *ctx); /* 1 se o overlay mudou e precisa redesenhar */
+  void (*progress)(void *ctx, double pos, double duration, int paused);
 } playback_overlay_t;
 
 typedef enum {
   PLAYBACK_ENDED,   /* chegou ao fim */
-  PLAYBACK_STOPPED, /* o dono encerrou com ○ */
+  PLAYBACK_STOPPED, /* o dono encerrou com ○ / Terminar */
+  PLAYBACK_SKIPPED, /* admin pulou a vez sem consumir a música */
   PLAYBACK_FAILED,  /* não abriu (motivo em `error`) */
 } playback_result_t;
 
-/* `semitones` (tom da música) e `volume` (0-100, da sessão) entram e saem
- * atualizados. `display` é o nome da música ("Artista – Título"), mostrado
- * na tela de espera das músicas do YouTube ("yt:<id>"), que tocam no
- * navegador do PS5. */
+/* `semitones`, `volume` (0-100) e `av_offset_ms` (-200..+600) entram e saem
+ * atualizados. */
 playback_result_t playback_play(SDL_Window *win, osd_t *osd, const playback_overlay_t *overlay,
                                 const char *path, const char *display, int *semitones, int *volume,
-                                char *error, size_t error_size);
+                                int *av_offset_ms, char *error, size_t error_size);

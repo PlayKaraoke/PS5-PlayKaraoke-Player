@@ -78,6 +78,7 @@ typedef struct song {
   cdg_view_t *view;
   int *semitones;
   int *volume;
+  int *av_offset_ms;
   const playback_overlay_t *overlay;
   int overlay_open;
   int overlay_dirty;
@@ -111,6 +112,17 @@ static void change_pitch(song_t *s, int dir) {
 static void seek(song_t *s, int dir) {
   player_seek(s->p, dir * SEEK_STEP_SEC);
   osd_show_seek(s->osd, player_position(s->p), player_duration(s->p));
+}
+
+static void restart_song(song_t *s) {
+  player_restart(s->p);
+  if (s->cdg) cdg_reset(s->cdg);
+  osd_show_notice(s->osd, TR("Restarted", "Reiniciada"));
+}
+
+static double visual_time(const song_t *s) {
+  double t = player_position(s->p) - (s->av_offset_ms ? *s->av_offset_ms / 1000.0 : 0.0);
+  return t < 0 ? 0 : t;
 }
 
 typedef struct input {
@@ -176,6 +188,9 @@ static int handle_events(song_t *s, input_t *in) {
             break;
           case SDL_CONTROLLER_BUTTON_B: /* ○ */
             return 1;
+          case SDL_CONTROLLER_BUTTON_X: /* ▢: reiniciar música */
+            restart_song(s);
+            break;
           /* No SDL do PS5, Options chega como BACK e o touchpad como START. */
           case SDL_CONTROLLER_BUTTON_BACK:
             open_overlay(s, in);
@@ -250,11 +265,12 @@ static int handle_events(song_t *s, input_t *in) {
 static playback_result_t run_song(song_t *s) {
   input_t in = {0};
   player_set_volume(s->p, *s->volume / 100.0f);
+  player_set_av_offset(s->p, s->av_offset_ms ? *s->av_offset_ms : 0);
   if (*s->semitones) player_set_pitch(s->p, *s->semitones);
   osd_set_paused(s->osd, 0);
 
   player_status_t status = PLAYER_RUNNING;
-  int stopped = 0;
+  int stopped = 0, skipped = 0;
   Uint32 last_overlay = 0;
   while (status == PLAYER_RUNNING) {
     if (handle_events(s, &in)) {
@@ -262,13 +278,41 @@ static playback_result_t run_song(song_t *s) {
       break;
     }
 
+    if (s->overlay && s->overlay->progress)
+      s->overlay->progress(s->overlay->ctx, player_position(s->p), player_duration(s->p), player_is_paused(s->p));
+
     if (s->overlay && s->overlay->tick) {
       playback_remote_t remote = {0};
       s->overlay->tick(s->overlay->ctx, &remote);
+      if (remote.toggle_pause) {
+        player_toggle_pause(s->p);
+        osd_set_paused(s->osd, player_is_paused(s->p));
+      }
+      if (remote.restart) restart_song(s);
+      if (remote.set_volume) {
+        int v = remote.volume < 0 ? 0 : remote.volume > 100 ? 100 : remote.volume;
+        *s->volume = v;
+        player_set_volume(s->p, v / 100.0f);
+        if (!s->overlay_open) osd_show_volume(s->osd, v);
+      }
       if (remote.set_pitch && remote.semitones != *s->semitones) {
         *s->semitones = remote.semitones;
         player_set_pitch(s->p, remote.semitones);
         if (!s->overlay_open) osd_show_pitch(s->osd, remote.semitones);
+      }
+      if (remote.set_av_offset && s->av_offset_ms) {
+        int ms = remote.av_offset_ms < -200 ? -200 : remote.av_offset_ms > 600 ? 600 : remote.av_offset_ms;
+        *s->av_offset_ms = ms;
+        player_set_av_offset(s->p, ms);
+        if (!s->overlay_open) {
+          char note[64];
+          snprintf(note, sizeof note, "Bluetooth %+d ms", ms);
+          osd_show_notice(s->osd, note);
+        }
+      }
+      if (remote.skip_turn) {
+        skipped = 1;
+        break;
       }
       if (remote.finish) {
         stopped = 1;
@@ -281,7 +325,7 @@ static playback_result_t run_song(song_t *s) {
 
     if (s->overlay_open) {
       /* Tela da fila por cima: a música segue, só não é desenhada. */
-      if (s->cdg) cdg_update(s->cdg, player_position(s->p));
+      if (s->cdg) cdg_update(s->cdg, visual_time(s));
       Uint32 now = SDL_GetTicks();
       if (s->overlay_dirty || (s->overlay->animating(s->overlay->ctx) && now - last_overlay >= 250)) {
         s->overlay->draw(s->overlay->ctx);
@@ -293,13 +337,16 @@ static playback_result_t run_song(song_t *s) {
       continue;
     }
 
-    if (s->cdg && cdg_update(s->cdg, player_position(s->p))) {
+    if (s->cdg && cdg_update(s->cdg, visual_time(s))) {
       cdg_view_draw(s->view, s->cdg);
       drew = 1;
     }
 
-    /* OSD mudou e a imagem não foi redesenhada: refaz a imagem antes. */
-    if (osd_changed(s->osd) && !drew) drew = song_redraw(s);
+    /* OSD ou overlay (barra inferior / Prepare-se!) mudou sem novo quadro: refaz a imagem. */
+    int need_redraw = osd_changed(s->osd);
+    if (s->overlay && s->overlay->decorate_dirty && s->overlay->decorate_dirty(s->overlay->ctx))
+      need_redraw = 1;
+    if (need_redraw && !drew) drew = song_redraw(s);
     if (drew) {
       if (s->overlay && s->overlay->decorate) s->overlay->decorate(s->overlay->ctx);
       if (osd_visible(s->osd)) osd_draw(s->osd);
@@ -309,7 +356,8 @@ static playback_result_t run_song(song_t *s) {
   }
   osd_set_paused(s->osd, 0);
   printf("[playback] fim em %.1fs (%s)\n", player_position(s->p),
-         stopped ? "encerrada" : status == PLAYER_ERROR ? "erro" : "ok");
+         skipped ? "pulada" : stopped ? "encerrada" : status == PLAYER_ERROR ? "erro" : "ok");
+  if (skipped) return PLAYBACK_SKIPPED;
   return stopped ? PLAYBACK_STOPPED : PLAYBACK_ENDED;
 }
 
@@ -355,10 +403,10 @@ static playback_result_t play_zip(song_t *s, const char *path, char *error, size
 
 playback_result_t playback_play(SDL_Window *win, osd_t *osd, const playback_overlay_t *overlay,
                                 const char *path, const char *display, int *semitones, int *volume,
-                                char *error, size_t error_size) {
+                                int *av_offset_ms, char *error, size_t error_size) {
   (void)display;
-  printf("[playback] tocando %s (tom %+d)\n", path, *semitones);
-  song_t s = {win, osd, NULL, NULL, NULL, semitones, volume, overlay, 0, 0};
+  printf("[playback] tocando %s (tom %+d, bt %+d ms)\n", path, *semitones, av_offset_ms ? *av_offset_ms : 0);
+  song_t s = {win, osd, NULL, NULL, NULL, semitones, volume, av_offset_ms, overlay, 0, 0};
   error[0] = '\0';
   size_t len = strlen(path);
   if (len > 4 && strcasecmp(path + len - 4, ".zip") == 0) return play_zip(&s, path, error, error_size);

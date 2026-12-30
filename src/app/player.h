@@ -40,6 +40,12 @@ double player_duration(const player_t *p);
 /* Avança (delta > 0) ou volta (delta < 0) a música, em segundos. */
 void player_seek(player_t *p, double delta);
 
+/* Reinicia a música do início (0 s). */
+void player_restart(player_t *p);
+
+/* Atraso visual em ms (-200..+600) para compensar latência de caixa Bluetooth. */
+void player_set_av_offset(player_t *p, int offset_ms);
+
 /* Tom em semitons (-12..+12), sem mudar a velocidade, aplicado na hora. */
 void player_set_pitch(player_t *p, int semitones);
 
@@ -47,6 +53,7 @@ void player_set_pitch(player_t *p, int semitones);
 void player_set_volume(player_t *p, float volume);
 
 void player_toggle_pause(player_t *p);
+int player_is_paused(const player_t *p);
 double player_position(const player_t *p);
 void player_close(player_t *p);
 

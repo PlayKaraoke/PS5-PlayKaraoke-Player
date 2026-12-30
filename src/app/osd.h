@@ -10,7 +10,7 @@
 
 #include "ui.h"
 
-typedef enum { OSD_TOAST_NONE, OSD_TOAST_VOLUME, OSD_TOAST_SEEK, OSD_TOAST_PITCH } osd_toast_t;
+typedef enum { OSD_TOAST_NONE, OSD_TOAST_VOLUME, OSD_TOAST_SEEK, OSD_TOAST_PITCH, OSD_TOAST_NOTICE } osd_toast_t;
 
 typedef struct osd {
   ui_t *ui;
@@ -19,6 +19,8 @@ typedef struct osd {
   int volume_pct;
   double seek_pos, seek_duration;
   int semitones;
+  char notice[96];
+  int bottom_inset;
   int paused;
   Uint32 controls_until; /* barra de comandos (touchpad) */
   int was_visible;
@@ -30,6 +32,8 @@ void osd_init(osd_t *o, ui_t *ui);
 void osd_show_volume(osd_t *o, int pct);
 void osd_show_seek(osd_t *o, double pos, double duration);
 void osd_show_pitch(osd_t *o, int semitones);
+void osd_show_notice(osd_t *o, const char *text);
+void osd_set_bottom_inset(osd_t *o, int px);
 void osd_set_paused(osd_t *o, int paused);
 
 /* Barra pequena embaixo com os comandos da música (some sozinha). */

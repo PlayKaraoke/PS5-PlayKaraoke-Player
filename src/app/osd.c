@@ -36,6 +36,17 @@ void osd_show_pitch(osd_t *o, int semitones) {
   show_toast(o, OSD_TOAST_PITCH);
 }
 
+void osd_show_notice(osd_t *o, const char *text) {
+  snprintf(o->notice, sizeof o->notice, "%s", text ? text : "");
+  show_toast(o, OSD_TOAST_NOTICE);
+}
+
+void osd_set_bottom_inset(osd_t *o, int px) {
+  if (o->bottom_inset == px) return;
+  o->bottom_inset = px;
+  if (o->controls_until) o->dirty = 1;
+}
+
 void osd_set_paused(osd_t *o, int paused) {
   if (o->paused != paused) o->dirty = 1;
   o->paused = paused;
@@ -126,6 +137,17 @@ static void draw_pitch(osd_t *o) {
   ui_rect(ui, center - 2, bar.y - 6, 4, bar.h + 12, UI_TEXT);
 }
 
+static void draw_notice(osd_t *o) {
+  ui_t *ui = o->ui;
+  int tw = ui_text_width(ui, FONT_HEADING, o->notice);
+  int w = tw + 80;
+  if (w < 360) w = 360;
+  if (w > UI_W - 160) w = UI_W - 160;
+  int x = (UI_W - w) / 2, y = 56;
+  ui_box(ui, x, y, w, 96, 22, UI_POP, 235);
+  ui_text(ui, FONT_HEADING, o->notice, UI_W / 2, y + 20, UI_ACCENT, ALIGN_CENTER, w - 48);
+}
+
 static void draw_paused(osd_t *o) {
   ui_t *ui = o->ui;
   const int w = 640, h = 230, x = (UI_W - w) / 2, y = (UI_H - h) / 2;
@@ -142,19 +164,19 @@ static void draw_paused(osd_t *o) {
 /* Barra de comandos no rodapé, por cima da música. */
 static void draw_controls(osd_t *o) {
   ui_t *ui = o->ui;
-  static const ui_button_t b[] = {BTN_CROSS, BTN_CIRCLE, BTN_OPTIONS, BTN_DPAD, BTN_L1R1, BTN_RSTICK};
-  const char *const l[] = {TR("Pause", "Pausar"), TR("Next", "Próxima"), TR("Queue", "Fila"), "Volume", TR("Key", "Tom"), TR("±10s", "±10s")};
-  const int n = 6, gap = 40, h = 80;
-  int widths[6], total = 0;
+  static const ui_button_t b[] = {BTN_CROSS, BTN_CIRCLE, BTN_SQUARE, BTN_OPTIONS, BTN_DPAD, BTN_L1R1, BTN_RSTICK};
+  const char *const l[] = {TR("Pause", "Pausar"), TR("Next", "Próxima"), TR("Restart", "Reiniciar"), TR("Queue", "Fila"), "Volume", TR("Key", "Tom"), TR("±10s", "±10s")};
+  const int n = 7, gap = 28, h = 80;
+  int widths[7], total = 0;
   for (int i = 0; i < n; i++) {
     widths[i] = ui_hint_width(ui, b[i], l[i]);
     total += widths[i] + (i ? gap : 0);
   }
   /* Centralizada no espaço à esquerda do QR code do canto (240 px), translúcida. */
-  int x = (UI_W - 240 - total) / 2 - 36, y = UI_H - h - 36;
+  int x = (UI_W - 240 - total) / 2 - 32, y = UI_H - h - 36 - o->bottom_inset;
   if (x < 24) x = 24;
-  ui_box(ui, x, y, total + 72, h, 22, UI_POP, 185);
-  x += 36;
+  ui_box(ui, x, y, total + 64, h, 22, UI_POP, 185);
+  x += 32;
   for (int i = 0; i < n; i++) {
     ui_hint(ui, x, y + 22, b[i], l[i]);
     x += widths[i] + gap;
@@ -168,4 +190,5 @@ void osd_draw(osd_t *o) {
   if (o->toast == OSD_TOAST_VOLUME) draw_volume(o);
   else if (o->toast == OSD_TOAST_SEEK) draw_seek(o);
   else if (o->toast == OSD_TOAST_PITCH) draw_pitch(o);
+  else if (o->toast == OSD_TOAST_NOTICE) draw_notice(o);
 }

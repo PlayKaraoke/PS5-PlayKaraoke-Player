@@ -19,7 +19,7 @@
 
 #define AUDIO_AHEAD_SEC 0.3 /* quanto áudio decodificado manter pronto */
 #define RING_FRAMES (OUT_RATE * 2) /* capacidade do buffer circular: 2 s */
-#define VIDEO_QUEUE_MAX 32  /* quadros decodificados esperando a vez */
+#define VIDEO_QUEUE_MAX 64  /* quadros decodificados esperando a vez (comporta até +600 ms em 60 fps) */
 #define MIX_FRAMES 2048     /* bloco processado de cada vez no callback */
 
 struct player {
@@ -65,10 +65,12 @@ struct player {
   int drew;
   int hidden; /* tela da fila por cima: guarda os quadros sem desenhar */
 
-  /* relógio sem áudio */
+  /* relógio sem áudio e compensação Bluetooth */
   Uint64 wall_start;
   double wall_paused_at;
   int paused;
+  int av_offset_ms;
+  Uint32 drain_ticks; /* instante em que o áudio esvaziou no EOF (drena vídeo atrasado) */
 
   /* estatísticas */
   int shown, dropped;
@@ -415,8 +417,15 @@ player_status_t player_step(player_t *p, int *drew) {
 
   /* Mostra o quadro mais recente cujo tempo já chegou; descarta os anteriores. */
   double now = player_position(p);
+  int audio_done = p->eof && (!p->dev || p->ring_fill == 0);
+  double vnow = now - p->av_offset_ms / 1000.0;
+  if (audio_done && p->vq_count > 0) {
+    if (!p->drain_ticks) p->drain_ticks = SDL_GetTicks();
+    vnow += (SDL_GetTicks() - p->drain_ticks) / 1000.0;
+  }
+  if (vnow < 0) vnow = 0;
   int due = -1;
-  for (int i = 0; i < p->vq_count && frame_time(p, p->vq[i]) <= now; i++) due = i;
+  for (int i = 0; i < p->vq_count && frame_time(p, p->vq[i]) <= vnow; i++) due = i;
   if (due >= 0) {
     draw_frame(p, p->vq[due]);
     p->shown++;
@@ -436,7 +445,7 @@ player_status_t player_step(player_t *p, int *drew) {
   }
 
   if (drew) *drew = p->drew;
-  if (p->eof && p->vq_count == 0 && (!p->dev || p->ring_fill == 0))
+  if (audio_done && (p->vq_count == 0 || (p->drain_ticks && ticks - p->drain_ticks >= 1000)))
     return PLAYER_ENDED;
   return PLAYER_RUNNING;
 }
@@ -456,12 +465,7 @@ double player_duration(const player_t *p) {
   return (double)p->fmt->duration / AV_TIME_BASE;
 }
 
-void player_seek(player_t *p, double delta) {
-  double duration = player_duration(p);
-  double target = player_position(p) + delta;
-  if (duration > 0 && target > duration - 1) target = duration - 1;
-  if (target < 0) target = 0;
-
+static void seek_to(player_t *p, double target) {
   int64_t ts = (int64_t)(target * AV_TIME_BASE);
   int err = avformat_seek_file(p->fmt, -1, INT64_MIN, ts, ts, 0);
   if (err < 0) {
@@ -475,6 +479,7 @@ void player_seek(player_t *p, double delta) {
   for (int i = 0; i < p->vq_count; i++) av_frame_free(&p->vq[i]);
   p->vq_count = 0;
   p->eof = 0;
+  p->drain_ticks = 0;
 
   if (p->dev) {
     SDL_LockAudioDevice(p->dev);
@@ -489,7 +494,30 @@ void player_seek(player_t *p, double delta) {
     p->wall_paused_at = target;
     p->wall_start = SDL_GetPerformanceCounter() - (Uint64)(target * SDL_GetPerformanceFrequency());
   }
+}
+
+void player_seek(player_t *p, double delta) {
+  double duration = player_duration(p);
+  double target = player_position(p) + delta;
+  if (duration > 0 && target > duration - 1) target = duration - 1;
+  if (target < 0) target = 0;
+  seek_to(p, target);
   printf("[player] seek %+.0fs para %.1fs\n", delta, target);
+}
+
+void player_restart(player_t *p) {
+  seek_to(p, 0.0);
+  printf("[player] reiniciada\n");
+}
+
+void player_set_av_offset(player_t *p, int offset_ms) {
+  if (offset_ms < -200) offset_ms = -200;
+  if (offset_ms > 600) offset_ms = 600;
+  p->av_offset_ms = offset_ms;
+}
+
+int player_is_paused(const player_t *p) {
+  return p->paused;
 }
 
 void player_set_pitch(player_t *p, int semitones) {
