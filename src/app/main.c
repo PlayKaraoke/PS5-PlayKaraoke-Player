@@ -41,6 +41,7 @@
 #include "queue_view.h"
 #include "server.h"
 #include "settings_view.h"
+#include "ticker.h"
 #include "ui.h"
 #include "../../vendor/qrcodegen/qrcodegen.h"
 
@@ -54,7 +55,6 @@
 #define SERVER_PORT 8000
 #define STATE_MAX (1024 * 1024)
 #define SCREENSHOT_FILE CACHE_DIR "/screen.png"
-#define TICKER_H 48
 
 #define NAV_DELAY_MS 350
 #define NAV_REPEAT_MS 80
@@ -122,14 +122,13 @@ typedef struct app {
   char *state_json;
   char *admin_json;
   char state_key[128];
-  char admin_key[256];
+  char admin_key[1536];
 
   /* overlays pré-renderizados em cache (zero alocação por quadro de vídeo) */
   SDL_Surface *qr_surf;
   char qr_cache_key[96];
-  SDL_Surface *ticker_surf;
-  char ticker_cache_key[320];
-  int ticker_visible;
+  ticker_t ticker;
+  int last_ticker_h;
   SDL_Surface *prepare_surf;
   char prepare_cache_key[128];
   int prepare_visible;
@@ -663,12 +662,18 @@ static void publish_state(app_t *a) {
     server_set_state(a->server, a->state_json);
   }
 
-  char akey[256];
-  snprintf(akey, sizeof akey, "%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%s",
-           key, a->library.scanning, library_count(&a->library), a->cfg.ticker_enabled,
-           a->cfg.ticker_count, a->cfg.upcoming_notice, a->cfg.show_qr_playing, a->cfg.av_offset_ms,
+  char akey[1536];
+  snprintf(akey, sizeof akey,
+           "%s|%d|%d|%d|%d|%d|%s|%d|%s|%s|%d|%s|%s|%d|%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s",
+           key, a->library.scanning, library_count(&a->library),
+           a->cfg.ticker_enabled, a->cfg.ticker_upcoming, a->cfg.ticker_count, a->cfg.ticker_upcoming_color,
+           a->cfg.ticker_text_on[0], a->cfg.ticker_text[0], a->cfg.ticker_text_color[0],
+           a->cfg.ticker_text_on[1], a->cfg.ticker_text[1], a->cfg.ticker_text_color[1],
+           a->cfg.ticker_text_on[2], a->cfg.ticker_text[2], a->cfg.ticker_text_color[2],
+           a->cfg.ticker_bg, a->cfg.ticker_size, a->cfg.ticker_speed,
+           a->cfg.upcoming_notice, a->cfg.show_qr_playing, a->cfg.av_offset_ms,
            a->cfg.wifi_qr_enabled, a->cfg.applause_enabled, a->cfg.ambient_enabled, a->cfg.ambient_volume,
-           a->cfg.ticker_msg, a->cfg.wifi_ssid, a->cfg.wifi_pass);
+           a->cfg.wifi_ssid, a->cfg.wifi_pass);
   if (strcmp(akey, a->admin_key) != 0) {
     snprintf(a->admin_key, sizeof a->admin_key, "%s", akey);
     jbuf_t j;
@@ -678,11 +683,19 @@ static void publish_state(app_t *a) {
     jbuf_printf(&j,
                 ",\"scanning\":%s,\"library_count\":%d,\"config\":{"
                 "\"autoplay\":%s,\"countdown_sec\":%d,\"songs_per_singer\":%d,"
-                "\"ticker_enabled\":%s,\"ticker_count\":%d,\"ticker_msg\":",
+                "\"ticker_enabled\":%s,\"ticker_upcoming\":%s,\"ticker_count\":%d,"
+                "\"ticker_upcoming_color\":\"%s\",\"ticker_bg\":\"%s\","
+                "\"ticker_size\":\"%s\",\"ticker_speed\":%d",
                 a->library.scanning ? "true" : "false", library_count(&a->library),
                 a->cfg.autoplay ? "true" : "false", a->cfg.countdown_sec, a->cfg.songs_per_singer,
-                a->cfg.ticker_enabled ? "true" : "false", a->cfg.ticker_count);
-    jbuf_str(&j, a->cfg.ticker_msg);
+                a->cfg.ticker_enabled ? "true" : "false", a->cfg.ticker_upcoming ? "true" : "false",
+                a->cfg.ticker_count, a->cfg.ticker_upcoming_color, a->cfg.ticker_bg,
+                config_ticker_size_name(a->cfg.ticker_size), a->cfg.ticker_speed);
+    for (int i = 0; i < 3; i++) {
+      jbuf_printf(&j, ",\"ticker_text%d_on\":%s,\"ticker_text%d_color\":\"%s\",\"ticker_text%d\":",
+                  i + 1, a->cfg.ticker_text_on[i] ? "true" : "false", i + 1, a->cfg.ticker_text_color[i], i + 1);
+      jbuf_str(&j, a->cfg.ticker_text[i]);
+    }
     jbuf_printf(&j,
                 ",\"upcoming_notice\":%s,\"show_qr_playing\":%s,\"av_offset_ms\":%d,"
                 "\"wifi_qr_enabled\":%s,\"wifi_ssid\":",
@@ -969,8 +982,31 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       else if (strcmp(k, "countdown_sec") == 0) a->cfg.countdown_sec = atoi(v);
       else if (strcmp(k, "songs_per_singer") == 0) a->cfg.songs_per_singer = atoi(v);
       else if (strcmp(k, "ticker_enabled") == 0) a->cfg.ticker_enabled = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "ticker_upcoming") == 0) a->cfg.ticker_upcoming = atoi(v) ? 1 : 0;
       else if (strcmp(k, "ticker_count") == 0) a->cfg.ticker_count = atoi(v);
-      else if (strcmp(k, "ticker_msg") == 0) snprintf(a->cfg.ticker_msg, sizeof a->cfg.ticker_msg, "%s", v);
+      else if (strcmp(k, "ticker_upcoming_color") == 0) {
+        if (!config_valid_hex_color(v)) { cmd_reply(cmd, 400, TR("Invalid color.", "Cor inválida.")); break; }
+        snprintf(a->cfg.ticker_upcoming_color, sizeof a->cfg.ticker_upcoming_color, "%s", v);
+      } else if (strcmp(k, "ticker_text1_on") == 0) a->cfg.ticker_text_on[0] = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "ticker_text2_on") == 0) a->cfg.ticker_text_on[1] = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "ticker_text3_on") == 0) a->cfg.ticker_text_on[2] = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "ticker_text1") == 0) snprintf(a->cfg.ticker_text[0], sizeof a->cfg.ticker_text[0], "%s", v);
+      else if (strcmp(k, "ticker_text2") == 0) snprintf(a->cfg.ticker_text[1], sizeof a->cfg.ticker_text[1], "%s", v);
+      else if (strcmp(k, "ticker_text3") == 0) snprintf(a->cfg.ticker_text[2], sizeof a->cfg.ticker_text[2], "%s", v);
+      else if (strcmp(k, "ticker_text1_color") == 0 || strcmp(k, "ticker_text2_color") == 0 ||
+               strcmp(k, "ticker_text3_color") == 0) {
+        if (!config_valid_hex_color(v)) { cmd_reply(cmd, 400, TR("Invalid color.", "Cor inválida.")); break; }
+        int ti = k[11] - '1';
+        snprintf(a->cfg.ticker_text_color[ti], sizeof a->cfg.ticker_text_color[ti], "%s", v);
+      } else if (strcmp(k, "ticker_bg") == 0) {
+        if (!config_valid_hex_color(v)) { cmd_reply(cmd, 400, TR("Invalid color.", "Cor inválida.")); break; }
+        snprintf(a->cfg.ticker_bg, sizeof a->cfg.ticker_bg, "%s", v);
+      } else if (strcmp(k, "ticker_size") == 0) a->cfg.ticker_size = config_parse_ticker_size(v);
+      else if (strcmp(k, "ticker_speed") == 0) a->cfg.ticker_speed = atoi(v);
+      else if (strcmp(k, "ticker_msg") == 0) {
+        snprintf(a->cfg.ticker_text[0], sizeof a->cfg.ticker_text[0], "%s", v);
+        a->cfg.ticker_text_on[0] = v[0] != '\0';
+      }
       else if (strcmp(k, "upcoming_notice") == 0) a->cfg.upcoming_notice = atoi(v) ? 1 : 0;
       else if (strcmp(k, "show_qr_playing") == 0) a->cfg.show_qr_playing = atoi(v) ? 1 : 0;
       else if (strcmp(k, "av_offset_ms") == 0) {
@@ -1070,53 +1106,26 @@ static void sync_playback_caches(app_t *a) {
     a->overlay_dirty = 1;
   }
 
-  /* 2. Barra inferior de próximos cantores (1920x48) — sem mutar q->current durante a música */
+  /* 2. Barra inferior rolante (estilo Web Player) — sem mutar q->current durante a música */
   singer_t *ns[5];
   qsong_t *nq[5];
   int max_n = a->cfg.ticker_count;
-  if (max_n < 2) max_n = 2;
+  if (max_n < 1) max_n = 1;
   if (max_n > 5) max_n = 5;
   int play_idx = playing_singer_index(a);
   int up_n = play_idx >= 0 ? queue_upcoming_from(&a->queue, play_idx, ns, nq, max_n)
                            : queue_upcoming(&a->queue, ns, nq, max_n);
-  int show_ticker = a->cfg.ticker_enabled && (up_n > 0 || a->cfg.ticker_msg[0]);
-
-  char tkey[320];
-  snprintf(tkey, sizeof tkey, "%d|%u|%d|%d|%s", show_ticker, a->queue.version, max_n, (int)g_lang, a->cfg.ticker_msg);
-  if (strcmp(tkey, a->ticker_cache_key) != 0) {
-    snprintf(a->ticker_cache_key, sizeof a->ticker_cache_key, "%s", tkey);
-    a->ticker_visible = show_ticker;
-    if (a->ticker_surf) { SDL_FreeSurface(a->ticker_surf); a->ticker_surf = NULL; }
-    if (show_ticker) {
-      a->ticker_surf = make_cache_surface(UI_W, TICKER_H, 224);
-      if (a->ticker_surf) {
-        ui_t tmp = a->ui;
-        tmp.screen = a->ticker_surf;
-        tmp.ren = SDL_CreateSoftwareRenderer(a->ticker_surf);
-        if (tmp.ren) {
-          ui_rect(&tmp, 0, 0, UI_W, TICKER_H, UI_POP);
-          ui_rect(&tmp, 0, 0, UI_W, 1, UI_BORDER);
-          int left_x = 24;
-          int right_limit = UI_W - 24;
-          if (a->cfg.ticker_msg[0]) {
-            int mw = ui_text(&tmp, FONT_SMALL, a->cfg.ticker_msg, right_limit, 9, UI_TEXT_2, ALIGN_RIGHT, 620);
-            right_limit -= mw + 28;
-          }
-          if (up_n > 0) {
-            left_x += ui_badge(&tmp, left_x, 7, TR("UP NEXT", "PRÓXIMOS"), UI_BRAND, 0xFFFFFF, 0) + 18;
-            char line[512] = "";
-            for (int i = 0; i < up_n; i++) {
-              char part[96];
-              snprintf(part, sizeof part, "%s%d. %s", i ? "   ·   " : "", i + 1, ns[i]->name);
-              strncat(line, part, sizeof line - strlen(line) - 1);
-            }
-            ui_text(&tmp, FONT_SMALL, line, left_x, 9, UI_TEXT, ALIGN_LEFT, right_limit - left_x);
-          }
-          SDL_DestroyRenderer(tmp.ren);
-        }
-      }
-    }
-    osd_set_bottom_inset(&a->osd, a->ticker_visible ? TICKER_H : 0);
+  const char *up_names[5];
+  int up_pos[5];
+  for (int i = 0; i < up_n; i++) {
+    up_names[i] = ns[i]->name;
+    up_pos[i] = i + 1;
+  }
+  ticker_sync(&a->ticker, &a->cfg, up_names, up_pos, up_n, a->queue.version, g_lang, SDL_GetTicks());
+  int bar_h = ticker_height(&a->ticker);
+  if (bar_h != a->last_ticker_h) {
+    a->last_ticker_h = bar_h;
+    osd_set_bottom_inset(&a->osd, bar_h);
     a->overlay_dirty = 1;
   }
 
@@ -1166,15 +1175,22 @@ static int overlay_decorate_dirty(void *ctx) {
   return d;
 }
 
+static int overlay_decorate_ticker(void *ctx, SDL_Rect *out_rect) {
+  app_t *a = ctx;
+  if (a->overlay_dirty) return 0;
+  Uint32 now = SDL_GetTicks();
+  if (!ticker_tick_due(&a->ticker, now)) return 0;
+  ticker_draw(&a->ticker, a->ui.screen, now, out_rect);
+  return 1;
+}
+
 static void overlay_decorate(void *ctx) {
   app_t *a = ctx;
   sync_playback_caches(a);
   a->overlay_dirty = 0;
-  int bar_h = a->ticker_visible ? TICKER_H : 0;
-  if (a->ticker_visible && a->ticker_surf) {
-    SDL_Rect dst = {0, UI_H - TICKER_H, a->ticker_surf->w, a->ticker_surf->h};
-    SDL_BlitSurface(a->ticker_surf, NULL, a->ui.screen, &dst);
-  }
+  int bar_h = ticker_height(&a->ticker);
+  if (ticker_visible(&a->ticker))
+    ticker_draw(&a->ticker, a->ui.screen, SDL_GetTicks(), NULL);
   if (a->prepare_visible && a->prepare_surf) {
     SDL_Rect dst = {28, UI_H - bar_h - a->prepare_surf->h - 18, a->prepare_surf->w, a->prepare_surf->h};
     SDL_BlitSurface(a->prepare_surf, NULL, a->ui.screen, &dst);
@@ -1796,7 +1812,7 @@ static void play_current(app_t *a) {
 
   static const playback_overlay_t overlay_fns = {
     NULL, overlay_open, overlay_draw, overlay_event, overlay_animating,
-    overlay_tick, overlay_decorate, overlay_decorate_dirty, overlay_progress
+    overlay_tick, overlay_decorate, overlay_decorate_dirty, overlay_decorate_ticker, overlay_progress
   };
   playback_overlay_t overlay = overlay_fns;
   overlay.ctx = a;
@@ -1806,7 +1822,8 @@ static void play_current(app_t *a) {
   a->playing_semitones = song->semitones;
   a->playing_paused = 0;
   a->ending_soon = 0;
-  a->ticker_cache_key[0] = '\0';
+  a->ticker.cache_key[0] = '\0';
+  a->last_ticker_h = 0;
   a->prepare_cache_key[0] = '\0';
   publish_state(a);
   char display[512];
@@ -1820,6 +1837,7 @@ static void play_current(app_t *a) {
   a->playing_semitones = 0;
   a->playing_paused = 0;
   a->ending_soon = 0;
+  a->last_ticker_h = 0;
   osd_set_bottom_inset(&a->osd, 0);
   reset_nav(a);
 
@@ -1879,6 +1897,7 @@ int main(void) {
   }
 
   osd_init(&a->osd, &a->ui);
+  ticker_init(&a->ticker);
   queue_init(&a->queue);
   browser_init(&a->browser);
   library_init(&a->library);
@@ -2002,7 +2021,7 @@ int main(void) {
   printf("[app] fim\n");
   fflush(stdout);
   if (a->qr_surf) SDL_FreeSurface(a->qr_surf);
-  if (a->ticker_surf) SDL_FreeSurface(a->ticker_surf);
+  ticker_free(&a->ticker);
   if (a->prepare_surf) SDL_FreeSurface(a->prepare_surf);
   server_stop(a->server);
   mixer_free(a->mixer);

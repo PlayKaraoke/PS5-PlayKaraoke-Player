@@ -17,6 +17,9 @@ typedef enum {
   ITEM_LIMIT,
   ITEM_TICKER,
   ITEM_TICKER_COUNT,
+  ITEM_TICKER_SIZE,
+  ITEM_TICKER_SPEED,
+  ITEM_TICKER_BG,
   ITEM_UPCOMING,
   ITEM_QR_PLAYING,
   ITEM_AV_OFFSET,
@@ -115,18 +118,58 @@ void settings_view_draw(ui_t *ui, const config_t *cfg, settings_view_t *v,
         snprintf(val, sizeof val, "%d", cfg->songs_per_singer);
         break;
       case ITEM_TICKER:
-        label = TR("Bottom up-next bar", "Barra inferior de próximos");
+        label = TR("Scrolling notice bar", "Barra rolante de avisos");
         snprintf(sub, sizeof sub, "%s",
-                 cfg->ticker_msg[0] ? cfg->ticker_msg : TR("Shows upcoming singers during playback", "Mostra os próximos cantores durante a música"));
+                 TR("Next singers + up to 3 notices (edit texts & colors in /admin)",
+                    "Próximos cantores + até 3 avisos (edite textos e cores no /admin)"));
         snprintf(val, sizeof val, "%s", cfg->ticker_enabled ? TR("ON", "LIGADA") : TR("OFF", "DESLIGADA"));
         val_bg = cfg->ticker_enabled ? UI_BRAND : UI_FIELD;
         val_fg = cfg->ticker_enabled ? 0xFFFFFF : UI_TEXT_2;
         break;
       case ITEM_TICKER_COUNT:
-        label = TR("Singers in bottom bar", "Cantores na barra inferior");
+        label = TR("Singers in notice bar", "Cantores na barra de avisos");
         snprintf(sub, sizeof sub, "%s", TR("How many upcoming names to display", "Quantos nomes mostrar na barra"));
         snprintf(val, sizeof val, "%d", cfg->ticker_count);
         break;
+      case ITEM_TICKER_SIZE: {
+        static const char *const sz_en[4] = {"Small", "Medium", "Large", "Extra large"};
+        static const char *const sz_pt[4] = {"Pequeno", "Médio", "Grande", "Extra grande"};
+        int s = cfg->ticker_size >= 0 && cfg->ticker_size <= 3 ? cfg->ticker_size : 1;
+        label = TR("Notice bar size", "Tamanho da barra de avisos");
+        snprintf(sub, sizeof sub, "%s", TR("Font and height during playback", "Tamanho do texto e altura durante a música"));
+        snprintf(val, sizeof val, "%s", g_lang == LANG_PT ? sz_pt[s] : sz_en[s]);
+        break;
+      }
+      case ITEM_TICKER_SPEED:
+        label = TR("Notice bar speed", "Velocidade da barra de avisos");
+        snprintf(sub, sizeof sub, "%s", TR("Scrolling speed (1 slow to 10 fast)", "Velocidade do letreiro (1 lento a 10 rápido)"));
+        snprintf(val, sizeof val, "%d / 10", cfg->ticker_speed);
+        break;
+      case ITEM_TICKER_BG: {
+        static const struct { const char *hex; const char *en; const char *pt; } bgs[] = {
+          {"#000000", "Black", "Preto"},
+          {"#181826", "Dark Purple", "Roxo escuro"},
+          {"#0F172A", "Navy", "Azul marinho"},
+          {"#3B0764", "Wine", "Vinho"},
+          {"#1F2937", "Charcoal", "Cinza escuro"},
+          {"#FFFFFF", "White", "Branco"},
+        };
+        label = TR("Notice bar background", "Cor de fundo da barra");
+        snprintf(sub, sizeof sub, "%s", TR("Presets here, any hex color in /admin", "Cores prontas aqui, qualquer cor no /admin"));
+        const char *name = cfg->ticker_bg;
+        for (size_t k = 0; k < sizeof bgs / sizeof bgs[0]; k++) {
+          if (strcmp(cfg->ticker_bg, bgs[k].hex) == 0) {
+            name = g_lang == LANG_PT ? bgs[k].pt : bgs[k].en;
+            break;
+          }
+        }
+        snprintf(val, sizeof val, "%s", name);
+        uint32_t rgb = config_parse_hex_color(cfg->ticker_bg, 0x000000);
+        int lum = (int)((rgb >> 16) & 0xFF) * 299 + (int)((rgb >> 8) & 0xFF) * 587 + (int)(rgb & 0xFF) * 114;
+        val_bg = rgb;
+        val_fg = lum > 150000 ? 0x111111 : 0xFFFFFF;
+        break;
+      }
       case ITEM_UPCOMING:
         label = TR("\"Get ready!\" notice (last 25s)", "Aviso \"Prepare-se!\" (25s finais)");
         snprintf(sub, sizeof sub, "%s", TR("Warns next singer near the end of each song", "Avisa o próximo cantor no fim da música"));
@@ -222,7 +265,8 @@ void settings_view_draw(ui_t *ui, const config_t *cfg, settings_view_t *v,
 sv_result_t settings_view_act(config_t *cfg, settings_view_t *v, sv_action_t act) {
   static const int countdowns[] = {5, 10, 15, 20, 30};
   static const int limits[] = {1, 2, 3, 5};
-  static const int tcounts[] = {2, 3, 4, 5};
+  static const int tcounts[] = {1, 2, 3, 4, 5};
+  static const char *const bg_presets[] = {"#000000", "#181826", "#0F172A", "#3B0764", "#1F2937", "#FFFFFF"};
 
   if (act == SV_CIRCLE) return SV_RES_CLOSE;
   if (act == SV_UP) {
@@ -254,8 +298,27 @@ sv_result_t settings_view_act(config_t *cfg, settings_view_t *v, sv_action_t act
       cfg->ticker_enabled = !cfg->ticker_enabled;
       return SV_RES_SAVED;
     case ITEM_TICKER_COUNT:
-      cfg->ticker_count = step_in_set(cfg->ticker_count, tcounts, 4, dir);
+      cfg->ticker_count = step_in_set(cfg->ticker_count, tcounts, 5, dir);
       return SV_RES_SAVED;
+    case ITEM_TICKER_SIZE:
+      cfg->ticker_size = (cfg->ticker_size + dir + 4) % 4;
+      return SV_RES_SAVED;
+    case ITEM_TICKER_SPEED: {
+      int next = cfg->ticker_speed + dir;
+      if (next > 10) next = (act == SV_CROSS) ? 1 : 10;
+      if (next < 1) next = 1;
+      cfg->ticker_speed = next;
+      return SV_RES_SAVED;
+    }
+    case ITEM_TICKER_BG: {
+      int n = (int)(sizeof bg_presets / sizeof bg_presets[0]);
+      int idx = -1;
+      for (int k = 0; k < n; k++)
+        if (strcmp(cfg->ticker_bg, bg_presets[k]) == 0) { idx = k; break; }
+      idx = idx < 0 ? (dir > 0 ? 0 : n - 1) : (idx + dir + n) % n;
+      snprintf(cfg->ticker_bg, sizeof cfg->ticker_bg, "%s", bg_presets[idx]);
+      return SV_RES_SAVED;
+    }
     case ITEM_UPCOMING:
       cfg->upcoming_notice = !cfg->upcoming_notice;
       return SV_RES_SAVED;
