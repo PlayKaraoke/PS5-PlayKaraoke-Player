@@ -115,7 +115,10 @@
   .sub-songs { list-style: none; margin: 10px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); }
   .sub-songs li { display: flex; align-items: center; gap: 8px; padding: 7px 0; }
   input[type=range] { flex: 1; accent-color: var(--brand); }
-  .field-row { display: flex; gap: 8px; margin-top: 8px; }
+  .color-pick { width: 44px; height: 42px; padding: 3px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--field); flex-shrink: 0; cursor: pointer; }
+  .inline-ctl { display: flex; align-items: center; gap: 8px; }
+  .field-row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
   .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 </style>
 </head>
@@ -299,21 +302,6 @@
         <select id="cfg-limit" style="width:110px"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option></select>
       </div>
       <div class="ctrl-row">
-        <div><div class="lbl" data-i18n="admTicker"></div><div class="sub" data-i18n="admTickerSub"></div></div>
-        <button class="switch" data-cfg-bool="ticker_enabled"></button>
-      </div>
-      <div class="ctrl-row">
-        <div class="lbl" data-i18n="admTickerCount"></div>
-        <select id="cfg-ticker-count" style="width:110px"><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
-      </div>
-      <div class="stack" style="padding:10px 0;border-bottom:1px solid var(--line)">
-        <div class="lbl" style="font-size:14px;font-weight:600" data-i18n="admTickerMsg"></div>
-        <div class="field-row">
-          <input id="cfg-ticker-msg" type="text" maxlength="150" data-i18n-ph="admTickerMsgPh">
-          <button id="save-ticker-msg" class="btn sm" data-i18n="save"></button>
-        </div>
-      </div>
-      <div class="ctrl-row">
         <div><div class="lbl" data-i18n="admUpcoming"></div></div>
         <button class="switch" data-cfg-bool="upcoming_notice"></button>
       </div>
@@ -335,6 +323,72 @@
       </div>
       <div style="display:flex;align-items:center;gap:10px;padding-bottom:6px">
         <input id="cfg-amb-vol" type="range" min="10" max="100" step="5" value="35">
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="ctrl-row">
+        <div><div class="lbl" data-i18n="admTicker"></div><div class="sub" data-i18n="admTickerSub"></div></div>
+        <button class="switch" data-cfg-bool="ticker_enabled"></button>
+      </div>
+      <div class="ctrl-row">
+        <div class="lbl" data-i18n="admTickerUpcoming"></div>
+        <button class="switch" data-cfg-bool="ticker_upcoming"></button>
+      </div>
+      <div class="ctrl-row">
+        <div class="lbl" data-i18n="admTickerCount"></div>
+        <div class="inline-ctl">
+          <select id="cfg-ticker-count" style="width:82px"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
+          <input id="cfg-ticker-up-col" class="color-pick" type="color" value="#ffffff">
+        </div>
+      </div>
+      <div class="ctrl-row" style="border-bottom:0;padding-bottom:4px">
+        <div class="lbl" data-i18n="admTickerText1"></div>
+        <button class="switch" data-cfg-bool="ticker_text1_on"></button>
+      </div>
+      <div class="field-row" style="margin-top:0;padding-bottom:10px;border-bottom:1px solid var(--line)">
+        <input id="cfg-ticker-t1" type="text" maxlength="200" data-i18n-ph="admTickerMsgPh">
+        <input id="cfg-ticker-c1" class="color-pick" type="color" value="#ffd400">
+        <button id="save-ticker-t1" class="btn sm" data-i18n="save"></button>
+      </div>
+      <div class="ctrl-row" style="border-bottom:0;padding-bottom:4px">
+        <div class="lbl" data-i18n="admTickerText2"></div>
+        <button class="switch" data-cfg-bool="ticker_text2_on"></button>
+      </div>
+      <div class="field-row" style="margin-top:0;padding-bottom:10px;border-bottom:1px solid var(--line)">
+        <input id="cfg-ticker-t2" type="text" maxlength="200" data-i18n-ph="admTickerMsgPh2">
+        <input id="cfg-ticker-c2" class="color-pick" type="color" value="#ffffff">
+        <button id="save-ticker-t2" class="btn sm" data-i18n="save"></button>
+      </div>
+      <div class="ctrl-row" style="border-bottom:0;padding-bottom:4px">
+        <div class="lbl" data-i18n="admTickerText3"></div>
+        <button class="switch" data-cfg-bool="ticker_text3_on"></button>
+      </div>
+      <div class="field-row" style="margin-top:0;padding-bottom:8px;border-bottom:1px solid var(--line)">
+        <input id="cfg-ticker-t3" type="text" maxlength="200" data-i18n-ph="admTickerMsgPh3">
+        <input id="cfg-ticker-c3" class="color-pick" type="color" value="#ffffff">
+        <button id="save-ticker-t3" class="btn sm" data-i18n="save"></button>
+      </div>
+      <div class="sub" style="padding:8px 0 4px" data-i18n="admTickerBoldHint"></div>
+      <div class="ctrl-row">
+        <div class="lbl" data-i18n="admTickerBg"></div>
+        <input id="cfg-ticker-bg" class="color-pick" type="color" value="#000000">
+      </div>
+      <div class="ctrl-row">
+        <div class="lbl" data-i18n="admTickerSize"></div>
+        <select id="cfg-ticker-size" style="width:140px">
+          <option value="small" data-i18n="admSzSmall"></option>
+          <option value="medium" data-i18n="admSzMedium"></option>
+          <option value="large" data-i18n="admSzLarge"></option>
+          <option value="xlarge" data-i18n="admSzXlarge"></option>
+        </select>
+      </div>
+      <div class="ctrl-row" style="border-bottom:0;padding-bottom:4px">
+        <div class="lbl" data-i18n="admTickerSpeed"></div>
+        <b id="cfg-ticker-speed-val" style="color:var(--accent)">5</b>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;padding-bottom:6px">
+        <input id="cfg-ticker-speed" type="range" min="1" max="10" step="1" value="5">
       </div>
     </div>
 
@@ -517,8 +571,12 @@ const I18N = {
     admPlaying: 'PLAYING', admPaused: 'PAUSED', admCountdownSt: (s) => `COUNTDOWN (${s}s)`, admIdle: 'IDLE',
     admNoSongs: 'Queue is empty', admAway: 'Away', admBack: 'Back', admRemoveSingerAsk: (n) => `Remove ${n} and all their songs?`,
     admAutoplaySub: 'Auto-start next turn countdown', admCountdown: 'Countdown duration', admLimit: 'Songs per singer',
-    admTicker: 'Bottom up-next bar', admTickerSub: 'Show upcoming singers during playback', admTickerCount: 'Names in bar',
-    admTickerMsg: 'Custom bottom bar message', admTickerMsgPh: 'e.g. Happy Birthday!', save: 'Save',
+    admTicker: 'Notice bar', admTickerSub: 'Scrolling text at the bottom during playback',
+    admTickerUpcoming: 'Next singers', admTickerCount: 'How many',
+    admTickerText1: 'Text 1', admTickerText2: 'Text 2', admTickerText3: 'Text 3',
+    admTickerMsgPh: 'e.g. *Happy Birthday!*', admTickerMsgPh2: 'Second notice…', admTickerMsgPh3: 'Third notice…',
+    admTickerBoldHint: 'Use *word* for bold.', admTickerBg: 'Bar color', admTickerSize: 'Bar size', admTickerSpeed: 'Speed',
+    admSzSmall: 'Small', admSzMedium: 'Medium', admSzLarge: 'Large', admSzXlarge: 'Extra large', save: 'Save',
     admUpcoming: '"Get ready!" notice (25s)', admQrPlaying: 'Corner QR during playback',
     admWifiQr: 'Wi-Fi QR on Home', admWifiSub: 'Disabled by default', admWifiSsid: 'Wi-Fi name (SSID)',
     admWifiPass: 'Wi-Fi password (empty = open)', admSaveWifi: 'Save Wi-Fi', admLibrary: 'Library',
@@ -555,8 +613,12 @@ const I18N = {
     admPlaying: 'TOCANDO', admPaused: 'PAUSADO', admCountdownSt: (s) => `CONTAGEM (${s}s)`, admIdle: 'PARADO',
     admNoSongs: 'Fila vazia', admAway: 'Ausente', admBack: 'Voltou', admRemoveSingerAsk: (n) => `Remover ${n} e todas as músicas?`,
     admAutoplaySub: 'Inicia a contagem do próximo sozinho', admCountdown: 'Tempo da contagem', admLimit: 'Limite por cantor',
-    admTicker: 'Barra inferior de próximos', admTickerSub: 'Mostra os próximos durante a música', admTickerCount: 'Nomes na barra',
-    admTickerMsg: 'Frase na barra inferior', admTickerMsgPh: 'Ex.: Feliz Aniversário!', save: 'Salvar',
+    admTicker: 'Barra de avisos', admTickerSub: 'Letreiro andando no rodapé durante a música',
+    admTickerUpcoming: 'Próximos cantores', admTickerCount: 'Quantos',
+    admTickerText1: 'Texto 1', admTickerText2: 'Texto 2', admTickerText3: 'Texto 3',
+    admTickerMsgPh: 'Ex.: *Feliz Aniversário!*', admTickerMsgPh2: 'Segundo aviso…', admTickerMsgPh3: 'Terceiro aviso…',
+    admTickerBoldHint: 'Use *palavra* para negrito.', admTickerBg: 'Cor da barra', admTickerSize: 'Tamanho da barra', admTickerSpeed: 'Velocidade',
+    admSzSmall: 'Pequeno', admSzMedium: 'Médio', admSzLarge: 'Grande', admSzXlarge: 'Extra grande', save: 'Salvar',
     admUpcoming: 'Aviso "Prepare-se!" (25s)', admQrPlaying: 'QR code durante a música',
     admWifiQr: 'QR do Wi-Fi na Home', admWifiSub: 'Desligado por padrão', admWifiSsid: 'Nome da rede Wi-Fi (SSID)',
     admWifiPass: 'Senha do Wi-Fi (vazio = aberta)', admSaveWifi: 'Salvar Wi-Fi', admLibrary: 'Biblioteca',
@@ -928,6 +990,7 @@ $('finish').onclick = async () => {
 
 /* ---------- Render & Ações Admin ---------- */
 let adminInputsInit = false;
+const draggingRanges = new Set();
 function renderAdmin() {
   if (!adminState || !adminMode) return;
   const s = adminState, cfg = s.config || {};
@@ -1039,11 +1102,32 @@ function renderAdmin() {
   if (document.activeElement !== $('cfg-countdown')) $('cfg-countdown').value = String(cfg.countdown_sec || 10);
   if (document.activeElement !== $('cfg-limit')) $('cfg-limit').value = String(cfg.songs_per_singer || 5);
   if (document.activeElement !== $('cfg-ticker-count')) $('cfg-ticker-count').value = String(cfg.ticker_count || 3);
+  if (document.activeElement !== $('cfg-ticker-size')) $('cfg-ticker-size').value = cfg.ticker_size || 'medium';
+  const colPairs = [
+    ['cfg-ticker-up-col', cfg.ticker_upcoming_color || '#ffffff'],
+    ['cfg-ticker-c1', cfg.ticker_text1_color || '#ffd400'],
+    ['cfg-ticker-c2', cfg.ticker_text2_color || '#ffffff'],
+    ['cfg-ticker-c3', cfg.ticker_text3_color || '#ffffff'],
+    ['cfg-ticker-bg', cfg.ticker_bg || '#000000'],
+  ];
+  for (const [id, val] of colPairs) {
+    if (document.activeElement !== $(id)) $(id).value = String(val).toLowerCase();
+  }
   const ambv = cfg.ambient_volume || 35;
-  $('cfg-amb-vol-val').textContent = ambv + '%';
-  if (document.activeElement !== $('cfg-amb-vol')) $('cfg-amb-vol').value = String(ambv);
+  if (!draggingRanges.has('cfg-amb-vol')) {
+    $('cfg-amb-vol-val').textContent = ambv + '%';
+    if (document.activeElement !== $('cfg-amb-vol')) $('cfg-amb-vol').value = String(ambv);
+  }
+  const tspd = cfg.ticker_speed || 5;
+  if (!draggingRanges.has('cfg-ticker-speed')) {
+    $('cfg-ticker-speed-val').textContent = String(tspd);
+    if (document.activeElement !== $('cfg-ticker-speed')) $('cfg-ticker-speed').value = String(tspd);
+  }
+  for (let i = 1; i <= 3; i++) {
+    const el = $('cfg-ticker-t' + i);
+    if (document.activeElement !== el && el.dataset.dirty !== '1') el.value = cfg['ticker_text' + i] || '';
+  }
   if (!adminInputsInit) {
-    $('cfg-ticker-msg').value = cfg.ticker_msg || '';
     $('cfg-wifi-ssid').value = cfg.wifi_ssid || '';
     $('cfg-wifi-pass').value = cfg.wifi_pass || '';
     adminInputsInit = true;
@@ -1056,7 +1140,8 @@ async function admAct(path, p, msg) {
     await adminApi('POST', path, p);
     if (msg) toast(msg);
     schedulePoll(0);
-  } catch (e) { toast(e.message, true); }
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
 }
 
 $('adm-start').onclick = () => admAct('/api/admin/playback', { action: adminState && adminState.mode === 'countdown' ? 'start_now' : 'start' });
@@ -1088,6 +1173,19 @@ $('adm-bt-down').onclick = () => setBtOffset(((adminState && adminState.config &
 $('adm-bt-up').onclick = () => setBtOffset(((adminState && adminState.config && adminState.config.av_offset_ms) || 0) + 25);
 $('adm-bt-zero').onclick = () => setBtOffset(0);
 
+function bindRangeDrag(id, onInput, onCommit) {
+  const el = $(id);
+  const start = () => draggingRanges.add(id);
+  const stop = () => draggingRanges.delete(id);
+  el.addEventListener('pointerdown', start);
+  el.addEventListener('touchstart', start, { passive: true });
+  el.addEventListener('pointerup', stop);
+  el.addEventListener('pointercancel', stop);
+  el.addEventListener('touchend', stop);
+  el.oninput = (e) => onInput(e.target.value);
+  el.onchange = (e) => { stop(); onCommit(e.target.value); };
+}
+
 document.querySelectorAll('[data-cfg-bool]').forEach((b) => {
   b.onclick = () => {
     const k = b.dataset.cfgBool;
@@ -1098,9 +1196,24 @@ document.querySelectorAll('[data-cfg-bool]').forEach((b) => {
 $('cfg-countdown').onchange = (e) => admAct('/api/admin/config', { k: 'countdown_sec', v: e.target.value });
 $('cfg-limit').onchange = (e) => admAct('/api/admin/config', { k: 'songs_per_singer', v: e.target.value });
 $('cfg-ticker-count').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_count', v: e.target.value });
-$('cfg-amb-vol').oninput = (e) => { $('cfg-amb-vol-val').textContent = e.target.value + '%'; };
-$('cfg-amb-vol').onchange = (e) => admAct('/api/admin/config', { k: 'ambient_volume', v: e.target.value });
-$('save-ticker-msg').onclick = () => admAct('/api/admin/config', { k: 'ticker_msg', v: $('cfg-ticker-msg').value.trim() }, t('saved'));
+$('cfg-ticker-size').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_size', v: e.target.value });
+$('cfg-ticker-up-col').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_upcoming_color', v: e.target.value });
+$('cfg-ticker-c1').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_text1_color', v: e.target.value });
+$('cfg-ticker-c2').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_text2_color', v: e.target.value });
+$('cfg-ticker-c3').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_text3_color', v: e.target.value });
+$('cfg-ticker-bg').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_bg', v: e.target.value });
+for (let i = 1; i <= 3; i++) {
+  const inp = $('cfg-ticker-t' + i);
+  inp.oninput = () => { inp.dataset.dirty = '1'; };
+  $('save-ticker-t' + i).onclick = async () => {
+    if (await admAct('/api/admin/config', { k: 'ticker_text' + i, v: inp.value.trim() }, t('saved')))
+      inp.dataset.dirty = '0';
+  };
+}
+bindRangeDrag('cfg-amb-vol', (v) => { $('cfg-amb-vol-val').textContent = v + '%'; },
+              (v) => admAct('/api/admin/config', { k: 'ambient_volume', v }));
+bindRangeDrag('cfg-ticker-speed', (v) => { $('cfg-ticker-speed-val').textContent = String(v); },
+              (v) => admAct('/api/admin/config', { k: 'ticker_speed', v }));
 $('save-wifi').onclick = async () => {
   try {
     await adminApi('POST', '/api/admin/config', { k: 'wifi_ssid', v: $('cfg-wifi-ssid').value.trim() });

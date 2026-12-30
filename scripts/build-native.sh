@@ -49,7 +49,7 @@ APP_SRCS=(
   src/app/playback.c src/app/ui.c src/app/assets.c src/app/songinfo.c src/app/queue.c
   src/app/browser.c src/app/library.c src/app/queue_view.c src/app/server.c src/app/i18n.c
   src/app/config.c src/app/jbuf.c src/app/settings_view.c src/app/applause.c src/app/mixer.c
-  vendor/qrcodegen/qrcodegen.c
+  src/app/ticker.c vendor/qrcodegen/qrcodegen.c
 )
 
 APP_OBJS=()
