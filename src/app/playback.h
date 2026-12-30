@@ -41,6 +41,7 @@ typedef struct playback_overlay {
   void (*tick)(void *ctx, playback_remote_t *remote);
   void (*decorate)(void *ctx); /* desenha por cima da música (QR, barra inferior, avisos) */
   int (*decorate_dirty)(void *ctx); /* 1 se o overlay mudou e precisa redesenhar */
+  int (*decorate_ticker)(void *ctx, SDL_Rect *out_rect); /* redesenha só o retângulo da barra entre frames */
   void (*progress)(void *ctx, double pos, double duration, int paused);
 } playback_overlay_t;
 

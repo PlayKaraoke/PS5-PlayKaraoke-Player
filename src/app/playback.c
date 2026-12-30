@@ -376,6 +376,10 @@ static playback_result_t run_song(song_t *s) {
       if (s->overlay && s->overlay->decorate) s->overlay->decorate(s->overlay->ctx);
       if (osd_visible(s->osd)) osd_draw(s->osd);
       SDL_UpdateWindowSurface(s->win);
+    } else if (s->overlay && s->overlay->decorate_ticker) {
+      SDL_Rect tr;
+      if (s->overlay->decorate_ticker(s->overlay->ctx, &tr))
+        SDL_UpdateWindowSurfaceRects(s->win, &tr, 1);
     }
     SDL_Delay(2);
   }
