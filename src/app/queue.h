@@ -103,9 +103,15 @@ void queue_complete(queue_t *q, int song_id);
 /* Pula a vez do cantor atual sem consumir a música. */
 void queue_skip_turn(queue_t *q);
 
+/* Pula a vez a partir de um índice específico (ex.: cantor tocando marcado away). */
+void queue_skip_turn_from(queue_t *q, int from_idx);
+
 /* Próximos cantores com música depois do atual (para "A seguir"). Preenche
  * até `max` pares cantor/música; devolve quantos. */
 int queue_upcoming(queue_t *q, singer_t **singers, qsong_t **songs, int max);
+
+/* Igual, mas ancorado em `start_idx` sem mutar `q->current` (seguro durante ST_PLAYING). */
+int queue_upcoming_from(const queue_t *q, int start_idx, singer_t **singers, qsong_t **songs, int max);
 
 /* A música `path` está na lista de `singer_name`? Devolve o índice dela
  * na lista do cantor, ou -1. */

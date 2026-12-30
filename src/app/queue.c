@@ -145,17 +145,29 @@ void queue_skip_turn(queue_t *q) {
   q->version++;
 }
 
-int queue_upcoming(queue_t *q, singer_t **singers, qsong_t **songs, int max) {
-  if (!queue_current(q, NULL)) return 0;
+void queue_skip_turn_from(queue_t *q, int from_idx) {
+  if (q->count <= 0) return;
+  if (from_idx >= 0 && from_idx < q->count) q->current = (from_idx + 1) % q->count;
+  else advance(q);
+  q->version++;
+}
+
+int queue_upcoming_from(const queue_t *q, int start_idx, singer_t **singers, qsong_t **songs, int max) {
+  if (q->count <= 0 || start_idx < 0 || start_idx >= q->count) return 0;
   int found = 0;
   for (int n = 1; n < q->count && found < max; n++) {
-    singer_t *s = &q->singers[(q->current + n) % q->count];
+    singer_t *s = (singer_t *)&q->singers[(start_idx + n) % q->count];
     if (s->away || s->count == 0) continue;
     singers[found] = s;
     songs[found] = &s->songs[0];
     found++;
   }
   return found;
+}
+
+int queue_upcoming(queue_t *q, singer_t **singers, qsong_t **songs, int max) {
+  if (!queue_current(q, NULL)) return 0;
+  return queue_upcoming_from(q, q->current, singers, songs, max);
 }
 
 int queue_singer_index(const queue_t *q, const char *singer_name) {

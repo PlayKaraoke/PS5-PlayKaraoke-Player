@@ -130,6 +130,18 @@ int main(void) {
   char missing[512];
   snprintf(missing, sizeof missing, "%s1/Nao Existe", prefix);
   CHECK(config_resolve_usb_path(missing, prefix, resolved, sizeof resolved) == 0, "missing on all usb returns 0");
+  char bare_u1[512];
+  snprintf(bare_u1, sizeof bare_u1, "%s1", prefix);
+  CHECK(config_resolve_usb_path(bare_u1, prefix, resolved, sizeof resolved) == 0,
+        "bare missing drive root usb1 does NOT silently shift onto usb0");
+
+  /* 4b. Regressão Important #3: newline em string nao injeta chave anterior em config.txt */
+  config_defaults(&c);
+  snprintf(c.ticker_msg, sizeof c.ticker_msg, "Feliz!\nlang=pt\nautoplay=0");
+  CHECK(config_save_file(&c, path) == 0 && config_load_file(&loaded, path) == 0, "save/load newline test");
+  CHECK(loaded.lang == LANG_EN && loaded.autoplay == 1, "newline in ticker_msg cannot inject earlier keys");
+  CHECK(strchr(loaded.ticker_msg, '\n') == NULL && strchr(loaded.ticker_msg, '\r') == NULL,
+        "newlines stripped from saved string fields");
 
   /* 5. Wi-Fi QR payload escaping */
   char qr[256];

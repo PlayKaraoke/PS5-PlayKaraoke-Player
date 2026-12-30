@@ -19,12 +19,19 @@ typedef struct row {
 
 static row_t g_rows[MAX_ROWS];
 
-/* Monta as linhas na ordem da rotação, a partir do cantor da vez. */
-static int build_rows(queue_t *q) {
+/* Monta as linhas na ordem da rotação, a partir do cantor da vez (ou tocando). */
+static int build_rows(queue_t *q, int playing_id) {
   int n = 0;
-  queue_current(q, NULL); /* acerta `current` pulando quem está sem música */
+  int start = 0;
+  if (playing_id) {
+    int sidx = -1;
+    if (queue_find_song(q, playing_id, &sidx, NULL) && sidx >= 0) start = sidx;
+    else start = (q->current >= 0 && q->current < q->count) ? q->current : 0;
+  } else {
+    queue_current(q, NULL);
+    start = q->current < 0 ? 0 : q->current;
+  }
   if (q->count == 0) return 0;
-  int start = q->current < 0 ? 0 : q->current;
   for (int k = 0; k < q->count; k++) {
     int s = (start + k) % q->count;
     g_rows[n++] = (row_t){s, -1};
@@ -64,7 +71,7 @@ static void show_toast(queue_view_t *v, const char *msg) {
 }
 
 void queue_view_draw(ui_t *ui, queue_t *q, queue_view_t *v, int playing_id) {
-  int n = build_rows(q);
+  int n = build_rows(q, playing_id);
   fix_selection(v, n, 1);
 
   ui_clear(ui, UI_BG);
@@ -156,7 +163,7 @@ static void move_grabbed(queue_t *q, queue_view_t *v, int dir, int playing_id) {
 }
 
 int queue_view_act(queue_t *q, queue_view_t *v, qv_action_t act, int playing_id) {
-  int n = build_rows(q);
+  int n = build_rows(q, playing_id);
   if (v->grabbed) {
     if (act == QV_UP) move_grabbed(q, v, -1, playing_id);
     else if (act == QV_DOWN) move_grabbed(q, v, 1, playing_id);
@@ -189,7 +196,7 @@ int queue_view_act(queue_t *q, queue_view_t *v, qv_action_t act, int playing_id)
       snprintf(msg, sizeof msg, TR("Removed: %s", "Removida: %s"), line);
       queue_remove_song(q, r.singer, r.song);
       show_toast(v, msg);
-      fix_selection(v, build_rows(q), -1);
+      fix_selection(v, build_rows(q, playing_id), -1);
       break;
     }
     case QV_CLOSE: return 1;

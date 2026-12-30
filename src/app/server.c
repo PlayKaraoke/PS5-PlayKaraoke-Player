@@ -18,7 +18,7 @@
 #include "songinfo.h"
 
 #define SEARCH_MAX 60
-#define CMD_TIMEOUT_SEC 5
+#define CMD_TIMEOUT_SEC 3
 
 struct server {
   struct MHD_Daemon *daemon;
@@ -314,7 +314,7 @@ server_t *server_start(int port, library_t *lib, const uint8_t *page, size_t pag
   pthread_cond_init(&s->cond, NULL);
   s->daemon = MHD_start_daemon(MHD_USE_INTERNAL_POLLING_THREAD, (uint16_t)port, NULL, NULL,
                                on_request, s,
-                               MHD_OPTION_THREAD_POOL_SIZE, (unsigned int)4,
+                               MHD_OPTION_THREAD_POOL_SIZE, (unsigned int)8,
                                MHD_OPTION_CONNECTION_LIMIT, (unsigned int)64,
                                MHD_OPTION_CONNECTION_TIMEOUT, (unsigned int)30,
                                MHD_OPTION_END);
@@ -323,7 +323,7 @@ server_t *server_start(int port, library_t *lib, const uint8_t *page, size_t pag
     server_stop(s);
     return NULL;
   }
-  printf("[server] ouvindo na porta %d (pool 4 threads)\n", port);
+  printf("[server] ouvindo na porta %d (pool 8 threads)\n", port);
   return s;
 }
 

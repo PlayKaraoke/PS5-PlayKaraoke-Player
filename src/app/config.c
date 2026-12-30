@@ -40,9 +40,21 @@ static int in_set(int v, const int *set, int n) {
   return 0;
 }
 
+static void clean_inplace(char *s) {
+  char *w = s;
+  for (char *r = s; *r; r++)
+    if (*r != '\r' && *r != '\n') *w++ = *r;
+  *w = '\0';
+}
+
 void config_clamp(config_t *c) {
   static const int countdowns[] = {5, 10, 15, 20, 30};
   static const int limits[] = {1, 2, 3, 5};
+  clean_inplace(c->scan_root);
+  clean_inplace(c->ticker_msg);
+  clean_inplace(c->wifi_ssid);
+  clean_inplace(c->wifi_pass);
+  clean_inplace(c->ambient_folder);
   c->lang = c->lang == LANG_PT ? LANG_PT : LANG_EN;
   c->autoplay = c->autoplay ? 1 : 0;
   if (!in_set(c->countdown_sec, countdowns, 5)) c->countdown_sec = 10;
@@ -162,7 +174,8 @@ int config_resolve_usb_path(const char *saved, const char *usb_prefix, char *out
   size_t plen = strlen(usb_prefix);
   if (strncmp(saved, usb_prefix, plen) != 0) return 0;
   if (saved[plen] < '0' || saved[plen] > '7') return 0;
-  if (saved[plen + 1] != '/' && saved[plen + 1] != '\0') return 0;
+  /* Só migra de porta USB quando há subpasta real (evita cair numa partição EFI vazia). */
+  if (saved[plen + 1] != '/' || saved[plen + 2] == '\0') return 0;
   const char *suffix = saved + plen + 1;
   for (int d = 0; d < 8; d++) {
     snprintf(out, out_size, "%s%d%s", usb_prefix, d, suffix);

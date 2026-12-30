@@ -119,6 +119,25 @@ int main(void) {
   qsong_t *found = queue_find_song(&q, q.singers[0].songs[0].id, &sidx, &qidx);
   CHECK(found != NULL && sidx == 0 && qidx == 0, "queue_find_song acha cantor e indice");
 
+  /* 6. Regressão Critical #1: marcar cantor tocando como away não muta q->current */
+  queue_free(&q);
+  queue_init(&q);
+  queue_add(&q, "Maria", "/a/A - M1.zip");
+  queue_add(&q, "João", "/a/A - J1.zip");
+  queue_add(&q, "Ana", "/a/A - A1.zip");
+  queue_current(&q, NULL); /* q.current = 0 (Maria) */
+  int maria_cur_id = q.singers[0].id;
+  queue_set_away(&q, maria_cur_id, 1);
+  {
+    singer_t *ns[3]; qsong_t *nq[3];
+    int up = queue_upcoming_from(&q, 0, ns, nq, 3);
+    CHECK(q.current == 0, "queue_upcoming_from nao muta q->current quando cantor atual esta away");
+    CHECK(up == 2 && !strcmp(ns[0]->name, "João") && !strcmp(ns[1]->name, "Ana"),
+          "upcoming a partir da cantora away mostra João primeiro e depois Ana");
+    queue_skip_turn_from(&q, 0);
+    CHECK(!strcmp(cur(&q), "João:J1"), "pular vez da cantora away cai em João (nao pula João)");
+  }
+
   queue_free(&q);
   printf("%d falha(s)\n", fails);
   return fails != 0;

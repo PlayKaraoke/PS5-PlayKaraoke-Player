@@ -299,7 +299,10 @@ static void song_line(const qsong_t *song, char *out, size_t size) {
   songinfo_display(&song->info, out, size);
 }
 
+static void close_keyboard(app_t *a);
+
 static void start_countdown(app_t *a) {
+  if (a->ime_active) close_keyboard(a);
   a->state = ST_COUNTDOWN;
   a->countdown_end = SDL_GetTicks() + (Uint32)a->cfg.countdown_sec * 1000u;
   a->show_on = 1;
@@ -472,7 +475,7 @@ static int refresh_network(app_t *a) {
 
 /* ---------- Biblioteca e busca ---------- */
 
-static void start_library_scan(app_t *a) {
+static int start_library_scan(app_t *a) {
   const char *paths[16];
   int n = 0;
   char resolved[512] = "";
@@ -490,9 +493,10 @@ static void start_library_scan(app_t *a) {
     browser_open_root(&roots);
     for (int i = 0; i < roots.count && n < 16; i++) paths[n++] = roots.entries[i].path;
   }
-  if (library_scan_async(&a->library, paths, n, INDEX_FILE) == 0)
-    printf("[app] atualizando a biblioteca (%d pasta(s))\n", n);
+  int rc = library_scan_async(&a->library, paths, n, INDEX_FILE);
+  if (rc == 0) printf("[app] atualizando a biblioteca (%d pasta(s))\n", n);
   browser_free(&roots);
+  return rc;
 }
 
 static void run_search(app_t *a) {
@@ -574,6 +578,13 @@ static void append_song_j(jbuf_t *j, const qsong_t *song, int semitones) {
   jbuf_raw(j, "}");
 }
 
+static int playing_singer_index(const app_t *a) {
+  if (!a->playing_id) return -1;
+  int sidx = -1;
+  if (queue_find_song((queue_t *)&a->queue, a->playing_id, &sidx, NULL)) return sidx;
+  return -1;
+}
+
 /* Escreve o corpo do estado público dentro de um objeto JSON já aberto (`{...`). */
 static void build_state_fields(app_t *a, jbuf_t *j) {
   const char *mode = is_mode_playing(a) ? "playing" : is_mode_countdown(a) ? "countdown" : "idle";
@@ -606,7 +617,8 @@ static void build_state_fields(app_t *a, jbuf_t *j) {
   }
 
   jbuf_raw(j, ",\"rotation\":[");
-  int start = (a->queue.current >= 0 && a->queue.current < a->queue.count) ? a->queue.current : 0;
+  int play_idx = playing_singer_index(a);
+  int start = play_idx >= 0 ? play_idx : ((a->queue.current >= 0 && a->queue.current < a->queue.count) ? a->queue.current : 0);
   for (int k = 0; k < a->queue.count; k++) {
     const singer_t *s = &a->queue.singers[(start + k) % a->queue.count];
     char tag[9];
@@ -775,6 +787,7 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       } else if (strcmp(cmd->arg_str, "start_now") == 0) {
         if (is_mode_playing(a)) { cmd_reply(cmd, 409, TR("Already playing.", "Já está tocando.")); break; }
         if (!queue_current(&a->queue, NULL)) { cmd_reply(cmd, 409, TR("The queue is empty.", "A fila está vazia.")); break; }
+        if (a->ime_active) close_keyboard(a);
         a->show_on = 1;
         a->state = ST_PLAYING;
         cmd_reply(cmd, 200, NULL);
@@ -839,7 +852,9 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       break;
     }
     case CMD_ADMIN_MOVE_SINGER: {
-      qsong_t *before = queue_current(&a->queue, NULL);
+      int play_idx = playing_singer_index(a);
+      if (play_idx >= 0) a->queue.current = play_idx;
+      qsong_t *before = is_mode_playing(a) ? NULL : queue_current(&a->queue, NULL);
       int before_id = before ? before->id : 0;
       if (queue_move_singer_rot(&a->queue, cmd->from, cmd->to, is_mode_playing(a)) != 0) {
         cmd_reply(cmd, 409, TR("Can't move the singer who is singing now.", "Não é possível mover quem está cantando agora."));
@@ -858,12 +873,17 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       int idx = queue_singer_index_by_id(&a->queue, cmd->singer_id);
       if (idx < 0) { cmd_reply(cmd, 404, TR("Singer not found.", "Cantor não encontrado.")); break; }
       singer_t *s = &a->queue.singers[idx];
+      if (cmd->from < 0 || cmd->from >= s->count) {
+        cmd_reply(cmd, 400, TR("Invalid song position.", "Posição inválida."));
+        break;
+      }
+      int to = cmd->to < 0 ? 0 : cmd->to >= s->count ? s->count - 1 : cmd->to;
       if (is_mode_playing(a) && s->count > 0 && s->songs[0].id == a->playing_id &&
-          (cmd->from == 0 || cmd->to == 0)) {
+          (cmd->from == 0 || to == 0)) {
         cmd_reply(cmd, 409, TR("Song is playing now: use Finish or Skip on Stage.", "Música tocando agora: use Terminar ou Pular vez no Palco."));
         break;
       }
-      queue_move_song(&a->queue, idx, cmd->from, cmd->to);
+      queue_move_song(&a->queue, idx, cmd->from, to);
       cmd_reply(cmd, 200, NULL);
       break;
     }
@@ -893,7 +913,7 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       break;
     }
     case CMD_ADMIN_AWAY: {
-      qsong_t *before = queue_current(&a->queue, NULL);
+      qsong_t *before = is_mode_playing(a) ? NULL : queue_current(&a->queue, NULL);
       int before_id = before ? before->id : 0;
       if (queue_set_away(&a->queue, cmd->singer_id, cmd->val) != 0) {
         cmd_reply(cmd, 404, TR("Singer not found.", "Cantor não encontrado."));
@@ -960,8 +980,8 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       break;
     }
     case CMD_ADMIN_RESCAN:
-      start_library_scan(a);
-      cmd_reply(cmd, 200, NULL);
+      if (start_library_scan(a) == 0) cmd_reply(cmd, 200, NULL);
+      else cmd_reply(cmd, 409, TR("Library scan already in progress.", "Varredura da biblioteca já está em andamento."));
       break;
   }
 }
@@ -1037,13 +1057,15 @@ static void sync_playback_caches(app_t *a) {
     a->overlay_dirty = 1;
   }
 
-  /* 2. Barra inferior de próximos cantores (1920x48) */
+  /* 2. Barra inferior de próximos cantores (1920x48) — sem mutar q->current durante a música */
   singer_t *ns[5];
   qsong_t *nq[5];
   int max_n = a->cfg.ticker_count;
   if (max_n < 2) max_n = 2;
   if (max_n > 5) max_n = 5;
-  int up_n = queue_upcoming(&a->queue, ns, nq, max_n);
+  int play_idx = playing_singer_index(a);
+  int up_n = play_idx >= 0 ? queue_upcoming_from(&a->queue, play_idx, ns, nq, max_n)
+                           : queue_upcoming(&a->queue, ns, nq, max_n);
   int show_ticker = a->cfg.ticker_enabled && (up_n > 0 || a->cfg.ticker_msg[0]);
 
   char tkey[320];
@@ -1611,8 +1633,10 @@ static void on_pick_dir(app_t *a, action_t act) {
       snprintf(a->cfg.scan_root, sizeof a->cfg.scan_root, "%s", chosen);
       save_config(a);
       b->dirs_only = 0;
-      start_library_scan(a);
-      show_toast(a, TR("Music folder updated: rescanning...", "Pasta das músicas atualizada: buscando..."));
+      if (start_library_scan(a) == 0)
+        show_toast(a, TR("Music folder updated: rescanning...", "Pasta das músicas atualizada: buscando..."));
+      else
+        show_toast(a, TR("Folder saved. Rescan again once current scan finishes.", "Pasta salva. Reescaneie quando a busca atual terminar."));
       a->state = ST_SETTINGS;
       break;
     }
@@ -1620,8 +1644,10 @@ static void on_pick_dir(app_t *a, action_t act) {
       a->cfg.scan_root[0] = '\0';
       save_config(a);
       b->dirs_only = 0;
-      start_library_scan(a);
-      show_toast(a, TR("Using all drives: rescanning...", "Usando todos os HDs: buscando..."));
+      if (start_library_scan(a) == 0)
+        show_toast(a, TR("Using all drives: rescanning...", "Usando todos os HDs: buscando..."));
+      else
+        show_toast(a, TR("Using all drives saved. Rescan once current scan finishes.", "Todos os HDs salvo. Reescaneie quando a busca atual terminar."));
       a->state = ST_SETTINGS;
       break;
     case ACT_CIRCLE:
@@ -1659,8 +1685,8 @@ static void on_settings(app_t *a, action_t act) {
   } else if (r == SV_RES_PICK_SCAN_ROOT) {
     open_dir_picker(a);
   } else if (r == SV_RES_RESCAN) {
-    start_library_scan(a);
-    show_toast(a, TR("Rescanning library...", "Reescaneando biblioteca..."));
+    if (start_library_scan(a) == 0) show_toast(a, TR("Rescanning library...", "Reescaneando biblioteca..."));
+    else show_toast(a, TR("Library scan already in progress.", "Varredura da biblioteca já está em andamento."));
   } else if (r == SV_RES_EDIT_PIN) {
     a->ime_for_pin = 1;
     open_keyboard(a);
@@ -1758,7 +1784,9 @@ static void play_current(app_t *a) {
   osd_set_bottom_inset(&a->osd, 0);
   reset_nav(a);
 
-  if (r == PLAYBACK_SKIPPED) queue_skip_turn(&a->queue);
+  int skip_idx = -1;
+  (void)queue_find_song(&a->queue, id, &skip_idx, NULL);
+  if (r == PLAYBACK_SKIPPED) queue_skip_turn_from(&a->queue, skip_idx);
   else queue_complete(&a->queue, id);
   if (r == PLAYBACK_FAILED) show_toast(a, error);
   after_turn(a);
