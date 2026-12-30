@@ -61,6 +61,7 @@ void server_stop(server_t *s);
 void server_set_state(server_t *s, const char *json);
 void server_set_admin_state(server_t *s, const char *json);
 void server_set_admin_pin(server_t *s, const char *pin);
+void server_set_youtube_mode(server_t *s, int mode);
 
 server_cmd_t *server_take(server_t *s);
 int server_pending(server_t *s);

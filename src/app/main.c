@@ -23,6 +23,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utime.h>
 
 #include <SDL.h>
 #include <SDL2_gfxPrimitives.h>
@@ -44,11 +45,13 @@
 #include "settings_view.h"
 #include "ticker.h"
 #include "ui.h"
+#include "youtube.h"
 #include "../../vendor/qrcodegen/qrcodegen.h"
 
 #define DATA_DIR "/data/playkaraoke"
 #define LOG_DIR DATA_DIR "/logs"
 #define CACHE_DIR DATA_DIR "/cache"
+#define YT_CACHE_DIR CACHE_DIR "/yt"
 #define SONGS_DIR DATA_DIR "/songs"
 #define INDEX_FILE DATA_DIR "/index.txt"
 #define VOLUME_DEFAULT 50
@@ -107,7 +110,11 @@ typedef struct app {
   int playing_semitones;
   int playing_paused;
   int ending_soon;
+  int downloading_id;
+  int downloading_pct;
+  int download_abort; /* 1=cancel/finish, 2=skip */
   int show_on;
+  yt_prefetch_t yt_pre;
 
   /* celulares e admin */
   server_t *server;
@@ -143,9 +150,19 @@ typedef struct app {
   /* busca */
   char query[256];
   library_filter_t filter;
+  int search_yt;
   char (*results)[1024];
+  char yt_durations[YT_MAX_RESULTS][24];
   int result_count, result_total, result_sel, result_scroll;
   int result_library_count;
+  pthread_mutex_t yt_search_lock;
+  pthread_t yt_search_thread;
+  int yt_search_started, yt_searching, yt_search_done;
+  char yt_search_query[256];
+  lang_t yt_search_lang;
+  yt_result_t yt_results[YT_MAX_RESULTS];
+  int yt_result_count;
+  char yt_search_err[160];
 
   /* teclado do PS5 (IME) */
   int ime_active, ime_seen, ime_for_pin;
@@ -265,11 +282,21 @@ static void save_config(app_t *a) {
   config_clamp(&a->cfg);
   g_lang = a->cfg.lang;
   config_save_file(&a->cfg, CONFIG_FILE);
-  if (a->server) server_set_admin_pin(a->server, a->cfg.admin_pin);
+  if (a->server) {
+    server_set_admin_pin(a->server, a->cfg.admin_pin);
+    server_set_youtube_mode(a->server, a->cfg.youtube_mode);
+  }
+  if (a->cfg.youtube_mode == 0 && a->search_yt) {
+    a->search_yt = 0;
+    a->result_count = a->result_total = 0;
+    a->result_sel = a->result_scroll = 0;
+  }
   apply_mixer_config(a);
   a->state_key[0] = '\0';
   a->admin_key[0] = '\0';
 }
+
+static void prefetch_next_yt(app_t *a);
 
 static void on_lang_saved(void *ctx) {
   app_t *a = ctx;
@@ -299,8 +326,10 @@ static void toggle_in_queue(app_t *a, const char *path, const songinfo_t *info) 
     return;
   }
   queue_result_t r = queue_add_full(&a->queue, QUEUE_HOST_NAME, "", path, info);
-  if (r == QUEUE_OK) snprintf(msg, sizeof msg, TR("In queue: %s", "Na fila: %s"), line);
-  else if (r == QUEUE_ERR_DUPLICATE) snprintf(msg, sizeof msg, TR("Already in queue: %s", "Já está na fila: %s"), line);
+  if (r == QUEUE_OK) {
+    snprintf(msg, sizeof msg, TR("In queue: %s", "Na fila: %s"), line);
+    prefetch_next_yt(a);
+  } else if (r == QUEUE_ERR_DUPLICATE) snprintf(msg, sizeof msg, TR("Already in queue: %s", "Já está na fila: %s"), line);
   else snprintf(msg, sizeof msg, "%s", r == QUEUE_ERR_SINGER_FULL ? TR("The PS5 queue is full.", "A fila do PS5 está cheia.") : TR("Couldn't add to the queue.", "Não consegui adicionar à fila."));
   show_toast(a, msg);
 }
@@ -316,6 +345,7 @@ static void start_countdown(app_t *a) {
   a->state = ST_COUNTDOWN;
   a->countdown_end = SDL_GetTicks() + (Uint32)a->cfg.countdown_sec * 1000u;
   a->show_on = 1;
+  prefetch_next_yt(a);
 }
 
 static void start_show(app_t *a) {
@@ -325,7 +355,10 @@ static void start_show(app_t *a) {
 
 static void after_turn(app_t *a) {
   if (queue_current(&a->queue, NULL) && a->cfg.autoplay) start_countdown(a);
-  else a->state = ST_IDLE;
+  else {
+    a->state = ST_IDLE;
+    prefetch_next_yt(a);
+  }
 }
 
 /* ---------- Fila (OPTIONS) ---------- */
@@ -509,7 +542,105 @@ static int start_library_scan(app_t *a) {
   return rc;
 }
 
+static void wake_main(void *ctx);
+
+static void *tv_yt_search_worker(void *arg) {
+  app_t *a = arg;
+  char q[256];
+  lang_t lang;
+  pthread_mutex_lock(&a->yt_search_lock);
+  snprintf(q, sizeof q, "%s", a->yt_search_query);
+  lang = a->yt_search_lang;
+  pthread_mutex_unlock(&a->yt_search_lock);
+
+  yt_result_t tmp[YT_MAX_RESULTS];
+  char err[160] = "";
+  int n = yt_search(q, lang, tmp, YT_MAX_RESULTS, err, sizeof err);
+
+  pthread_mutex_lock(&a->yt_search_lock);
+  a->yt_result_count = n > 0 ? n : 0;
+  if (n > 0) memcpy(a->yt_results, tmp, (size_t)n * sizeof tmp[0]);
+  snprintf(a->yt_search_err, sizeof a->yt_search_err, "%s", n < 0 ? err : "");
+  a->yt_searching = 0;
+  a->yt_search_done = 1;
+  pthread_mutex_unlock(&a->yt_search_lock);
+  wake_main(a);
+  return NULL;
+}
+
+static void stop_tv_yt_search(app_t *a) {
+  if (a->yt_search_started) {
+    pthread_join(a->yt_search_thread, NULL);
+    a->yt_search_started = 0;
+  }
+}
+
+static int collect_tv_yt_search(app_t *a) {
+  pthread_mutex_lock(&a->yt_search_lock);
+  int done = a->yt_search_done;
+  if (!done) {
+    pthread_mutex_unlock(&a->yt_search_lock);
+    return 0;
+  }
+  a->yt_search_done = 0;
+  int n = a->yt_result_count;
+  char err[160];
+  snprintf(err, sizeof err, "%s", a->yt_search_err);
+  if (a->search_yt) {
+    a->result_count = n;
+    a->result_total = n;
+    a->result_sel = a->result_scroll = 0;
+    for (int i = 0; i < n; i++) {
+      snprintf(a->results[i], sizeof a->results[i], "%s", a->yt_results[i].path);
+      snprintf(a->yt_durations[i], sizeof a->yt_durations[i], "%s", a->yt_results[i].duration);
+    }
+  }
+  pthread_mutex_unlock(&a->yt_search_lock);
+  stop_tv_yt_search(a);
+  if (a->search_yt && err[0]) show_toast(a, err);
+  return 1;
+}
+
+static void start_tv_yt_search(app_t *a) {
+  if (!a->query[0]) {
+    a->result_count = a->result_total = 0;
+    return;
+  }
+  pthread_mutex_lock(&a->yt_search_lock);
+  if (a->yt_searching) {
+    pthread_mutex_unlock(&a->yt_search_lock);
+    show_toast(a, TR("YouTube search already running...", "Busca no YouTube em andamento..."));
+    return;
+  }
+  pthread_mutex_unlock(&a->yt_search_lock);
+  stop_tv_yt_search(a);
+  a->result_count = a->result_total = 0;
+  a->result_sel = a->result_scroll = 0;
+  pthread_mutex_lock(&a->yt_search_lock);
+  snprintf(a->yt_search_query, sizeof a->yt_search_query, "%s", a->query);
+  a->yt_search_lang = g_lang;
+  a->yt_searching = 1;
+  a->yt_search_done = 0;
+  a->yt_search_err[0] = '\0';
+  pthread_mutex_unlock(&a->yt_search_lock);
+  if (pthread_create(&a->yt_search_thread, NULL, tv_yt_search_worker, a) == 0) {
+    a->yt_search_started = 1;
+  } else {
+    pthread_mutex_lock(&a->yt_search_lock);
+    a->yt_searching = 0;
+    pthread_mutex_unlock(&a->yt_search_lock);
+  }
+}
+
 static void run_search(app_t *a) {
+  if (a->search_yt) {
+    if (a->cfg.youtube_mode == 0) {
+      a->search_yt = 0;
+    } else {
+      start_tv_yt_search(a);
+      return;
+    }
+  }
   a->result_count = a->result_total = 0;
   a->result_count = library_search(&a->library, a->query, a->filter, a->results, LIBRARY_MAX_RESULTS,
                                    &a->result_total);
@@ -566,6 +697,9 @@ static void wake_main(void *ctx) {
 }
 
 static int is_mode_playing(const app_t *a) { return a->playing_id != 0; }
+static int is_mode_downloading(const app_t *a) { return a->downloading_id != 0; }
+static int is_active_stage(const app_t *a) { return a->playing_id != 0 || a->downloading_id != 0; }
+static int active_song_id(const app_t *a) { return a->playing_id ? a->playing_id : a->downloading_id; }
 
 static int is_mode_countdown(const app_t *a) {
   return a->state == ST_COUNTDOWN || (a->state == ST_QUEUE && a->queue_back == ST_COUNTDOWN);
@@ -579,7 +713,8 @@ static int countdown_secs(const app_t *a) {
 }
 
 static void append_song_j(jbuf_t *j, const qsong_t *song, int semitones) {
-  jbuf_printf(j, "{\"id\":%d,\"semitones\":%d,\"artist\":", song->id, semitones);
+  jbuf_printf(j, "{\"id\":%d,\"semitones\":%d,\"format\":\"%s\",\"artist\":",
+              song->id, semitones, songinfo_format_label(song->path));
   jbuf_str(j, song->info.artist);
   jbuf_raw(j, ",\"title\":");
   jbuf_str(j, song->info.title);
@@ -589,19 +724,39 @@ static void append_song_j(jbuf_t *j, const qsong_t *song, int semitones) {
 }
 
 static int playing_singer_index(const app_t *a) {
-  if (!a->playing_id) return -1;
+  int aid = active_song_id(a);
+  if (!aid) return -1;
   int sidx = -1;
-  if (queue_find_song((queue_t *)&a->queue, a->playing_id, &sidx, NULL)) return sidx;
+  if (queue_find_song((queue_t *)&a->queue, aid, &sidx, NULL)) return sidx;
   return -1;
+}
+
+static void prefetch_next_yt(app_t *a) {
+  char id[12];
+  if (is_mode_playing(a)) {
+    singer_t *ns[1];
+    qsong_t *nq[1];
+    int p = playing_singer_index(a);
+    if (p >= 0 && queue_upcoming_from(&a->queue, p, ns, nq, 1) > 0 && yt_extract_id(nq[0]->path, id))
+      yt_prefetch_request(&a->yt_pre, id, g_lang);
+  } else if (!is_mode_downloading(a)) {
+    qsong_t *cur = queue_current(&a->queue, NULL);
+    if (cur && yt_extract_id(cur->path, id))
+      yt_prefetch_request(&a->yt_pre, id, g_lang);
+  }
 }
 
 /* Escreve o corpo do estado público dentro de um objeto JSON já aberto (`{...`). */
 static void build_state_fields(app_t *a, jbuf_t *j) {
-  const char *mode = is_mode_playing(a) ? "playing" : is_mode_countdown(a) ? "countdown" : "idle";
+  const char *mode = is_mode_downloading(a) ? "downloading"
+                   : is_mode_playing(a)     ? "playing"
+                   : is_mode_countdown(a)   ? "countdown" : "idle";
   jbuf_printf(j,
               "\"v\":%u,\"lang\":\"%s\",\"mode\":\"%s\",\"countdown\":%d,\"countdown_total\":%d,"
+              "\"download_pct\":%d,\"yt_guest\":%s,"
               "\"paused\":%s,\"volume\":%d,\"autoplay\":%s,\"ending_soon\":%s,\"max_songs\":%d,\"url\":",
               a->queue.version, i18n_code(), mode, countdown_secs(a), a->cfg.countdown_sec,
+              a->downloading_pct, a->cfg.youtube_mode == 2 ? "true" : "false",
               a->playing_paused ? "true" : "false", a->volume, a->cfg.autoplay ? "true" : "false",
               a->ending_soon ? "true" : "false", a->cfg.songs_per_singer);
   jbuf_str(j, a->url);
@@ -609,8 +764,9 @@ static void build_state_fields(app_t *a, jbuf_t *j) {
   singer_t *who = NULL;
   qsong_t *now = NULL;
   int sidx = -1, qidx = -1;
-  if (is_mode_playing(a)) {
-    now = queue_find_song(&a->queue, a->playing_id, &sidx, &qidx);
+  int aid = active_song_id(a);
+  if (aid) {
+    now = queue_find_song(&a->queue, aid, &sidx, &qidx);
     if (now && sidx >= 0) who = &a->queue.singers[sidx];
   }
   jbuf_raw(j, ",\"now\":");
@@ -620,7 +776,7 @@ static void build_state_fields(app_t *a, jbuf_t *j) {
     jbuf_printf(j, "{\"singer_id\":%d,\"singer\":", who->id);
     jbuf_str(j, who->name);
     jbuf_printf(j, ",\"c\":\"%s\",\"song\":", who->client[0] ? tag : "");
-    append_song_j(j, now, a->playing_semitones);
+    append_song_j(j, now, is_mode_playing(a) ? a->playing_semitones : now->semitones);
     jbuf_raw(j, "}");
   } else {
     jbuf_raw(j, "null");
@@ -648,11 +804,12 @@ static void build_state_fields(app_t *a, jbuf_t *j) {
 
 static void publish_state(app_t *a) {
   if (!a->server) return;
-  char key[128];
-  snprintf(key, sizeof key, "%u|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d",
-           a->queue.version, is_mode_playing(a), is_mode_countdown(a), a->playing_id,
-           a->playing_semitones, a->playing_paused, a->volume, a->ending_soon,
-           countdown_secs(a), a->cfg.autoplay, a->cfg.countdown_sec, a->cfg.songs_per_singer, (int)g_lang);
+  char key[160];
+  snprintf(key, sizeof key, "%u|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d",
+           a->queue.version, is_mode_playing(a), is_mode_downloading(a), a->downloading_pct,
+           is_mode_countdown(a), active_song_id(a), a->playing_semitones, a->playing_paused,
+           a->volume, a->ending_soon, countdown_secs(a), a->cfg.autoplay, a->cfg.countdown_sec,
+           a->cfg.songs_per_singer, a->cfg.youtube_mode, (int)g_lang);
   if (strcmp(key, a->state_key) != 0) {
     snprintf(a->state_key, sizeof a->state_key, "%s", key);
     jbuf_t j;
@@ -706,20 +863,29 @@ static void publish_state(app_t *a) {
     jbuf_str(&j, a->cfg.wifi_ssid);
     jbuf_raw(&j, ",\"wifi_pass\":");
     jbuf_str(&j, a->cfg.wifi_pass);
-    jbuf_printf(&j, ",\"applause_enabled\":%s,\"ambient_enabled\":%s,\"ambient_volume\":%d}}",
+    jbuf_printf(&j, ",\"applause_enabled\":%s,\"ambient_enabled\":%s,\"ambient_volume\":%d,\"youtube_mode\":%d}}",
                 a->cfg.applause_enabled ? "true" : "false",
-                a->cfg.ambient_enabled ? "true" : "false", a->cfg.ambient_volume);
+                a->cfg.ambient_enabled ? "true" : "false", a->cfg.ambient_volume,
+                a->cfg.youtube_mode);
     server_set_admin_state(a->server, a->admin_json);
   }
 }
 
-static int path_allowed(const char *path) {
+static int path_allowed_for(const app_t *a, const char *path, int is_admin, int *yt_blocked) {
+  if (yt_blocked) *yt_blocked = 0;
+  if (strncmp(path, "yt://", 5) == 0) {
+    if (!yt_is_path(path)) return 0;
+    int ok = is_admin ? (a->cfg.youtube_mode >= 1) : (a->cfg.youtube_mode == 2);
+    if (!ok && yt_blocked) *yt_blocked = 1;
+    return ok;
+  }
   size_t len = strlen(path);
   if (strstr(path, "..") || len < 5) return 0;
   if (strcasecmp(path + len - 4, ".zip") != 0 && strcasecmp(path + len - 4, ".mp4") != 0) return 0;
-  return strncmp(path, "/mnt/usb", 8) == 0 || strncmp(path, "/mnt/ext", 8) == 0 ||
-         strncmp(path, "/data/playkaraoke/songs/", 24) == 0 ||
-         strncmp(path, "/data/playkaraoke/test/", 23) == 0;
+  int ok = strncmp(path, "/mnt/usb", 8) == 0 || strncmp(path, "/mnt/ext", 8) == 0 ||
+           strncmp(path, "/data/playkaraoke/songs/", 24) == 0 ||
+           strncmp(path, "/data/playkaraoke/test/", 23) == 0;
+  return ok && access(path, R_OK) == 0;
 }
 
 static void cmd_reply(server_cmd_t *cmd, int status, const char *error) {
@@ -749,8 +915,11 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       trim_spaces(name);
       if (!name[0]) { cmd_reply(cmd, 400, TR("Please enter your name.", "Digite o seu nome.")); break; }
       if (strcasecmp(name, QUEUE_HOST_NAME) == 0) { cmd_reply(cmd, 409, TR("That name is reserved: choose another one.", "Esse nome é reservado: escolha outro.")); break; }
-      if (!path_allowed(cmd->path) || access(cmd->path, R_OK) != 0) {
-        cmd_reply(cmd, 400, TR("That song is no longer on the drive.", "Essa música não está mais no HD."));
+      int yt_blk = 0;
+      if (!path_allowed_for(a, cmd->path, 0, &yt_blk)) {
+        cmd_reply(cmd, yt_blk ? 403 : 400,
+                  yt_blk ? TR("YouTube requests are not enabled for guests.", "Pedidos do YouTube não estão liberados para convidados.")
+                         : TR("That song is no longer on the drive.", "Essa música não está mais no HD."));
         break;
       }
       queue_result_t r = queue_add_opts(&a->queue, name, cmd->client, cmd->path, NULL, a->cfg.songs_per_singer, 0);
@@ -768,15 +937,23 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       song_display_for_path(cmd->path, line, sizeof line);
       snprintf(msg, sizeof msg, TR("%s requested: %s", "%s pediu: %s"), name, line);
       show_toast(a, msg);
-      if (a->show_on && a->cfg.autoplay && a->state == ST_IDLE && !is_mode_playing(a)) start_countdown(a);
+      prefetch_next_yt(a);
+      if (a->show_on && a->cfg.autoplay && a->state == ST_IDLE && !is_active_stage(a)) start_countdown(a);
       break;
     }
     case CMD_CANCEL:
-      if (cmd->song_id == a->playing_id) { cmd_reply(cmd, 409, TR("That song is playing: use Finish.", "Essa música está tocando: use Terminar.")); break; }
+      if (cmd->song_id == a->playing_id || cmd->song_id == a->downloading_id) {
+        cmd_reply(cmd, 409, TR("That song is active now.", "Essa música está ativa agora."));
+        break;
+      }
       if (queue_cancel(&a->queue, cmd->song_id, cmd->client) != QUEUE_OK) { cmd_reply(cmd, 403, TR("That song isn't yours.", "Essa música não é sua.")); break; }
       cmd_reply(cmd, 200, NULL);
       break;
     case CMD_PITCH: {
+      if (a->downloading_id && cmd->song_id == a->downloading_id) {
+        cmd_reply(cmd, 409, TR("Downloading, wait a moment.", "Baixando, aguarde um instante."));
+        break;
+      }
       qsong_t *song = queue_find_song(&a->queue, cmd->song_id, &sidx, &qidx);
       if (!song || strcmp(a->queue.singers[sidx].client, cmd->client) != 0) { cmd_reply(cmd, 403, TR("That song isn't yours.", "Essa música não é sua.")); break; }
       int st = cmd->semitones < -12 ? -12 : cmd->semitones > 12 ? 12 : cmd->semitones;
@@ -794,6 +971,7 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       else cmd_reply(cmd, 500, IMG_GetError());
       break;
     case CMD_FINISH: {
+      if (is_mode_downloading(a)) { cmd_reply(cmd, 409, TR("Downloading, wait a moment.", "Baixando, aguarde um instante.")); break; }
       qsong_t *song = queue_find_song(&a->queue, a->playing_id, &sidx, &qidx);
       if (!song || strcmp(a->queue.singers[sidx].client, cmd->client) != 0) { cmd_reply(cmd, 403, TR("It's not your turn.", "Não é a sua vez.")); break; }
       if (remote) remote->finish = 1;
@@ -804,12 +982,12 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
     /* ---------- Comandos Admin ---------- */
     case CMD_ADMIN_PLAYBACK:
       if (strcmp(cmd->arg_str, "start") == 0) {
-        if (is_mode_playing(a)) { cmd_reply(cmd, 409, TR("Already playing.", "Já está tocando.")); break; }
+        if (is_active_stage(a)) { cmd_reply(cmd, 409, TR("Already playing.", "Já está tocando.")); break; }
         if (!queue_current(&a->queue, NULL)) { cmd_reply(cmd, 409, TR("The queue is empty.", "A fila está vazia.")); break; }
         start_countdown(a);
         cmd_reply(cmd, 200, NULL);
       } else if (strcmp(cmd->arg_str, "start_now") == 0) {
-        if (is_mode_playing(a)) { cmd_reply(cmd, 409, TR("Already playing.", "Já está tocando.")); break; }
+        if (is_active_stage(a)) { cmd_reply(cmd, 409, TR("Already playing.", "Já está tocando.")); break; }
         if (!queue_current(&a->queue, NULL)) { cmd_reply(cmd, 409, TR("The queue is empty.", "A fila está vazia.")); break; }
         if (a->ime_active) close_keyboard(a);
         a->show_on = 1;
@@ -824,7 +1002,10 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
         remote->restart = 1;
         cmd_reply(cmd, 200, NULL);
       } else if (strcmp(cmd->arg_str, "skip") == 0) {
-        if (remote) {
+        if (is_mode_downloading(a)) {
+          a->download_abort = 2;
+          cmd_reply(cmd, 200, NULL);
+        } else if (remote) {
           remote->skip_turn = 1;
           cmd_reply(cmd, 200, NULL);
         } else if (queue_current(&a->queue, NULL)) {
@@ -835,9 +1016,15 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
           cmd_reply(cmd, 409, TR("The queue is empty.", "A fila está vazia."));
         }
       } else if (strcmp(cmd->arg_str, "finish") == 0) {
-        if (!remote) { cmd_reply(cmd, 409, TR("No song is playing.", "Nenhuma música tocando.")); break; }
-        remote->finish = 1;
-        cmd_reply(cmd, 200, NULL);
+        if (is_mode_downloading(a)) {
+          a->download_abort = 1;
+          cmd_reply(cmd, 200, NULL);
+        } else if (!remote) {
+          cmd_reply(cmd, 409, TR("No song is playing.", "Nenhuma música tocando."));
+        } else {
+          remote->finish = 1;
+          cmd_reply(cmd, 200, NULL);
+        }
       } else if (strcmp(cmd->arg_str, "applause") == 0) {
         if (remote) remote->trigger_applause = 1;
         else mixer_play_applause(a->mixer);
@@ -856,7 +1043,12 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       break;
     }
     case CMD_ADMIN_PITCH: {
-      qsong_t *song = queue_find_song(&a->queue, cmd->song_id ? cmd->song_id : a->playing_id, &sidx, &qidx);
+      int target_id = cmd->song_id ? cmd->song_id : active_song_id(a);
+      if (target_id && target_id == a->downloading_id) {
+        cmd_reply(cmd, 409, TR("Downloading, wait a moment.", "Baixando, aguarde um instante."));
+        break;
+      }
+      qsong_t *song = queue_find_song(&a->queue, target_id, &sidx, &qidx);
       if (!song) { cmd_reply(cmd, 404, TR("Song not found.", "Música não encontrada.")); break; }
       int st = cmd->semitones < -12 ? -12 : cmd->semitones > 12 ? 12 : cmd->semitones;
       song->semitones = st;
@@ -881,9 +1073,9 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
     case CMD_ADMIN_MOVE_SINGER: {
       int play_idx = playing_singer_index(a);
       if (play_idx >= 0) a->queue.current = play_idx;
-      qsong_t *before = is_mode_playing(a) ? NULL : queue_current(&a->queue, NULL);
+      qsong_t *before = is_active_stage(a) ? NULL : queue_current(&a->queue, NULL);
       int before_id = before ? before->id : 0;
-      if (queue_move_singer_rot(&a->queue, cmd->from, cmd->to, is_mode_playing(a)) != 0) {
+      if (queue_move_singer_rot(&a->queue, cmd->from, cmd->to, is_active_stage(a)) != 0) {
         cmd_reply(cmd, 409, TR("Can't move the singer who is singing now.", "Não é possível mover quem está cantando agora."));
         break;
       }
@@ -905,9 +1097,9 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
         break;
       }
       int to = cmd->to < 0 ? 0 : cmd->to >= s->count ? s->count - 1 : cmd->to;
-      if (is_mode_playing(a) && s->count > 0 && s->songs[0].id == a->playing_id &&
+      if (is_active_stage(a) && s->count > 0 && s->songs[0].id == active_song_id(a) &&
           (cmd->from == 0 || to == 0)) {
-        cmd_reply(cmd, 409, TR("Song is playing now: use Finish or Skip on Stage.", "Música tocando agora: use Terminar ou Pular vez no Palco."));
+        cmd_reply(cmd, 409, TR("Song is active now: use Finish or Skip on Stage.", "Música ativa agora: use Terminar ou Pular vez no Palco."));
         break;
       }
       queue_move_song(&a->queue, idx, cmd->from, to);
@@ -915,8 +1107,8 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       break;
     }
     case CMD_ADMIN_REMOVE_SONG: {
-      if (cmd->song_id == a->playing_id) {
-        cmd_reply(cmd, 409, TR("Song is playing now: use Finish or Skip on Stage.", "Música tocando agora: use Terminar ou Pular vez no Palco."));
+      if (cmd->song_id == a->playing_id || cmd->song_id == a->downloading_id) {
+        cmd_reply(cmd, 409, TR("Song is active now: use Finish or Skip on Stage.", "Música ativa agora: use Terminar ou Pular vez no Palco."));
         break;
       }
       qsong_t *song = queue_find_song(&a->queue, cmd->song_id, &sidx, &qidx);
@@ -929,9 +1121,9 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
     case CMD_ADMIN_REMOVE_SINGER: {
       int idx = queue_singer_index_by_id(&a->queue, cmd->singer_id);
       if (idx < 0) { cmd_reply(cmd, 404, TR("Singer not found.", "Cantor não encontrado.")); break; }
-      if (is_mode_playing(a) && a->queue.singers[idx].count > 0 &&
-          a->queue.singers[idx].songs[0].id == a->playing_id) {
-        cmd_reply(cmd, 409, TR("That singer is singing now: use Finish or Skip on Stage.", "Esse cantor está cantando agora: use Terminar ou Pular vez no Palco."));
+      if (is_active_stage(a) && a->queue.singers[idx].count > 0 &&
+          a->queue.singers[idx].songs[0].id == active_song_id(a)) {
+        cmd_reply(cmd, 409, TR("That singer is active now: use Finish or Skip on Stage.", "Esse cantor está ativo agora: use Terminar ou Pular vez no Palco."));
         break;
       }
       queue_remove_singer(&a->queue, idx);
@@ -940,7 +1132,7 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       break;
     }
     case CMD_ADMIN_AWAY: {
-      qsong_t *before = is_mode_playing(a) ? NULL : queue_current(&a->queue, NULL);
+      qsong_t *before = is_active_stage(a) ? NULL : queue_current(&a->queue, NULL);
       int before_id = before ? before->id : 0;
       if (queue_set_away(&a->queue, cmd->singer_id, cmd->val) != 0) {
         cmd_reply(cmd, 404, TR("Singer not found.", "Cantor não encontrado."));
@@ -960,8 +1152,11 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       snprintf(name, sizeof name, "%s", cmd->name);
       trim_spaces(name);
       if (!name[0]) { cmd_reply(cmd, 400, TR("Please enter a singer name.", "Digite o nome do cantor.")); break; }
-      if (!path_allowed(cmd->path) || access(cmd->path, R_OK) != 0) {
-        cmd_reply(cmd, 400, TR("That song is no longer on the drive.", "Essa música não está mais no HD."));
+      int yt_blk = 0;
+      if (!path_allowed_for(a, cmd->path, 1, &yt_blk)) {
+        cmd_reply(cmd, yt_blk ? 403 : 400,
+                  yt_blk ? TR("YouTube search is disabled.", "Busca no YouTube está desativada.")
+                         : TR("That song is no longer on the drive.", "Essa música não está mais no HD."));
         break;
       }
       int lim = strcasecmp(name, QUEUE_HOST_NAME) == 0 ? 0 : a->cfg.songs_per_singer;
@@ -974,7 +1169,8 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       song_display_for_path(cmd->path, line, sizeof line);
       snprintf(msg, sizeof msg, TR("Admin added for %s: %s", "Admin adicionou para %s: %s"), name, line);
       show_toast(a, msg);
-      if (a->show_on && a->cfg.autoplay && a->state == ST_IDLE && !is_mode_playing(a)) start_countdown(a);
+      prefetch_next_yt(a);
+      if (a->show_on && a->cfg.autoplay && a->state == ST_IDLE && !is_active_stage(a)) start_countdown(a);
       break;
     }
     case CMD_ADMIN_CONFIG: {
@@ -1023,6 +1219,7 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       } else if (strcmp(k, "applause_enabled") == 0) a->cfg.applause_enabled = atoi(v) ? 1 : 0;
       else if (strcmp(k, "ambient_enabled") == 0) a->cfg.ambient_enabled = atoi(v) ? 1 : 0;
       else if (strcmp(k, "ambient_volume") == 0) a->cfg.ambient_volume = atoi(v);
+      else if (strcmp(k, "youtube_mode") == 0) a->cfg.youtube_mode = atoi(v);
       else { cmd_reply(cmd, 400, TR("Unknown setting.", "Configuração desconhecida.")); break; }
       save_config(a);
       refresh_wifi_qr(a);
@@ -1342,7 +1539,7 @@ static void draw_selection(ui_t *ui, int y) {
   ui_gradient_rect(ui, 80, y + 10, 5, ROW_H - 26);
 }
 
-static void draw_song_row(app_t *a, int y, const char *path, int selected) {
+static void draw_song_row(app_t *a, int y, const char *path, int selected, const char *extra_right) {
   ui_t *ui = &a->ui;
   if (selected) draw_selection(ui, y);
   draw_checkbox(ui, 108, y + 12, in_queue(a, path));
@@ -1351,11 +1548,14 @@ static void draw_song_row(app_t *a, int y, const char *path, int selected) {
   songinfo_parse(slash ? slash + 1 : path, &info);
   char line[600];
   songinfo_display(&info, line, sizeof line);
-  size_t len = strlen(path);
-  int mp4 = len > 4 && strcasecmp(path + len - 4, ".mp4") == 0;
+  const char *fmt = songinfo_format_label(path);
+  int is_yt = strcmp(fmt, "YOUTUBE") == 0;
+  int mp4 = strcmp(fmt, "MP4") == 0;
   int right = UI_W - 108;
-  right -= ui_badge(ui, right, y + 11, mp4 ? "MP4" : "CDG", UI_FIELD, mp4 ? UI_BRAND_2 : UI_ACCENT, 1) + 18;
-  if (info.code[0]) right -= ui_text(ui, FONT_SMALL, info.code, right, y + 14, UI_TEXT_3, ALIGN_RIGHT, 0) + 20;
+  right -= ui_badge(ui, right, y + 11, fmt, is_yt ? UI_BRAND_2 : UI_FIELD,
+                    is_yt ? 0xFFFFFF : mp4 ? UI_BRAND_2 : UI_ACCENT, 1) + 18;
+  const char *meta = (extra_right && extra_right[0]) ? extra_right : info.code;
+  if (meta[0]) right -= ui_text(ui, FONT_SMALL, meta, right, y + 14, UI_TEXT_3, ALIGN_RIGHT, 0) + 20;
   ui_text(ui, selected ? FONT_BODY_B : FONT_BODY, line, 162, y + 8, UI_TEXT, ALIGN_LEFT, right - 162);
 }
 
@@ -1408,7 +1608,7 @@ static void draw_browser(app_t *a, int picker_mode) {
       ui_text(ui, FONT_BODY_B, e->label, 162, y + 8, UI_TEXT, ALIGN_LEFT, UI_W - 320);
       ui_text(ui, FONT_BODY, "\xE2\x80\xBA", UI_W - 112, y + 8, i == b->sel ? UI_ACCENT : UI_TEXT_3, ALIGN_RIGHT, 0);
     } else {
-      draw_song_row(a, y, e->path, i == b->sel);
+      draw_song_row(a, y, e->path, i == b->sel, NULL);
     }
   }
 
@@ -1439,53 +1639,79 @@ static void draw_browser(app_t *a, int picker_mode) {
 
 static void draw_search(app_t *a) {
   ui_t *ui = &a->ui;
-  char status[128];
+  char status[160];
   int total = library_count(&a->library);
-  if (a->library.scanning)
+  if (a->search_yt)
+    snprintf(status, sizeof status, "%s",
+             TR("YouTube Karaoke (press L1 to switch to USB Drive)",
+                "Karaokê do YouTube (aperte L1 para voltar ao HD)"));
+  else if (a->library.scanning)
     snprintf(status, sizeof status, TR("Updating the library... %d songs found", "Atualizando a biblioteca... %d músicas encontradas"), a->library.scan_found);
+  else if (a->cfg.youtube_mode >= 1)
+    snprintf(status, sizeof status, TR("Library: %d songs (press L1 for YouTube)", "Biblioteca: %d músicas (aperte L1 para YouTube)"), total);
   else
     snprintf(status, sizeof status, TR("Library: %d songs", "Biblioteca: %d músicas"), total);
   draw_header(a, TR("Search songs", "Buscar música"), status);
 
   ui_card(ui, 64, 168, UI_W - 128, 92, 18);
   int fx = UI_W - 96;
-  static const char *const flabels[3] = {"MP4", "CDG", NULL};
-  for (int k = 0; k < 3; k++) {
-    library_filter_t fk = (library_filter_t)(2 - k);
-    const char *lbl = flabels[k] ? flabels[k] : TR("All", "Todas");
-    int active = a->filter == fk;
-    fx -= ui_badge(ui, fx, 197, lbl, active ? UI_BRAND : UI_FIELD, active ? 0xFFFFFF : UI_TEXT_2, 1) + 10;
+  if (a->cfg.youtube_mode >= 1) {
+    fx -= ui_badge(ui, fx, 197, "YouTube", a->search_yt ? UI_BRAND_2 : UI_FIELD, a->search_yt ? 0xFFFFFF : UI_TEXT_2, 1) + 10;
+    fx -= ui_badge(ui, fx, 197, TR("Drive", "HD"), !a->search_yt ? UI_BRAND : UI_FIELD, !a->search_yt ? 0xFFFFFF : UI_TEXT_2, 1) + 8;
+    fx -= ui_hint_width(ui, BTN_L1, "") + 16;
+    ui_hint(ui, fx + 8, 194, BTN_L1, "");
   }
-  fx -= ui_hint_width(ui, BTN_R1, "") + 8;
-  ui_hint(ui, fx, 194, BTN_R1, "");
+  if (!a->search_yt) {
+    static const char *const flabels[3] = {"MP4", "CDG", NULL};
+    for (int k = 0; k < 3; k++) {
+      library_filter_t fk = (library_filter_t)(2 - k);
+      const char *lbl = flabels[k] ? flabels[k] : TR("All", "Todas");
+      int active = a->filter == fk;
+      fx -= ui_badge(ui, fx, 197, lbl, active ? UI_BRAND : UI_FIELD, active ? 0xFFFFFF : UI_TEXT_2, 1) + 10;
+    }
+    fx -= ui_hint_width(ui, BTN_R1, "") + 8;
+    ui_hint(ui, fx, 194, BTN_R1, "");
+  }
   int box_right = fx - 28;
   if (a->ime_active)
     ui_text(ui, FONT_BODY, TR("Type on the PS5 keyboard...", "Digite no teclado do PS5..."), 104, 192, UI_ACCENT, ALIGN_LEFT, 0);
   else if (a->query[0])
     ui_text(ui, FONT_BODY_B, a->query, 104, 192, UI_TEXT, ALIGN_LEFT, box_right - 104);
   else
-    ui_text(ui, FONT_BODY, TR("Artist, song or code", "Artista, música ou código"), 104, 192, UI_TEXT_3, ALIGN_LEFT, 0);
+    ui_text(ui, FONT_BODY,
+            a->search_yt ? TR("Song or artist on YouTube (press Triangle)", "Música ou artista no YouTube (aperte Triângulo)")
+                         : TR("Artist, song or code", "Artista, música ou código"),
+            104, 192, UI_TEXT_3, ALIGN_LEFT, box_right - 104);
 
   if (a->result_sel < a->result_scroll) a->result_scroll = a->result_sel;
   if (a->result_sel >= a->result_scroll + SEARCH_ROWS) a->result_scroll = a->result_sel - SEARCH_ROWS + 1;
 
   ui_card(ui, 64, SEARCH_LIST_Y - 14, UI_W - 128, SEARCH_ROWS * ROW_H + 22, 20);
 
-  if (a->result_count == 0) {
+  pthread_mutex_lock(&a->yt_search_lock);
+  int yts = a->yt_searching;
+  pthread_mutex_unlock(&a->yt_search_lock);
+
+  if (a->search_yt && yts) {
+    ui_text(ui, FONT_BODY_B, TR("Searching YouTube...", "Buscando no YouTube..."), UI_W / 2, 480, UI_ACCENT, ALIGN_CENTER, 1600);
+  } else if (a->result_count == 0) {
     char msg[400];
     if (a->query[0]) snprintf(msg, sizeof msg, TR("Nothing found for \xE2\x80\x9C%s\xE2\x80\x9D.", "Nada encontrado para \xE2\x80\x9C%s\xE2\x80\x9D."), a->query);
-    else snprintf(msg, sizeof msg, "%s", TR("No songs found.", "Nenhuma música encontrada."));
+    else snprintf(msg, sizeof msg, "%s",
+                  a->search_yt ? TR("Press Triangle to search karaoke on YouTube.", "Aperte Triângulo para buscar karaokê no YouTube.")
+                               : TR("No songs found.", "Nenhuma música encontrada."));
     ui_text(ui, FONT_BODY, msg, UI_W / 2, 480, UI_TEXT_2, ALIGN_CENTER, 1600);
-    if (total == 0 && !a->library.scanning)
+    if (!a->search_yt && total == 0 && !a->library.scanning)
       ui_text(ui, FONT_SMALL, TR("The library is empty: connect a USB drive or add songs to /data/playkaraoke/songs.", "A biblioteca está vazia: conecte um HD USB ou adicione músicas em /data/playkaraoke/songs."), UI_W / 2, 550,
               UI_TEXT_3, ALIGN_CENTER, 1600);
   }
   for (int r = 0; r < SEARCH_ROWS && a->result_scroll + r < a->result_count; r++) {
     int i = a->result_scroll + r;
     int y = SEARCH_LIST_Y + r * ROW_H;
-    draw_song_row(a, y, a->results[i], i == a->result_sel);
+    const char *dur = (a->search_yt && i < YT_MAX_RESULTS) ? a->yt_durations[i] : NULL;
+    draw_song_row(a, y, a->results[i], i == a->result_sel, dur);
   }
-  if (a->result_total > a->result_count) {
+  if (!a->search_yt && a->result_total > a->result_count) {
     char more[96];
     snprintf(more, sizeof more, TR("Showing %d of %d: refine your search.", "Mostrando %d de %d: refine a busca."), a->result_count, a->result_total);
     ui_text(ui, FONT_SMALL, more, UI_W / 2, UI_H - 138, UI_TEXT_3, ALIGN_CENTER, 0);
@@ -1768,9 +1994,19 @@ static void on_search(app_t *a, action_t act) {
       break;
     case ACT_SQUARE: start_show(a); break;
     case ACT_TRIANGLE: open_keyboard(a); break;
+    case ACT_L1:
+      if (a->cfg.youtube_mode >= 1) {
+        a->search_yt = !a->search_yt;
+        a->result_count = a->result_total = 0;
+        a->result_sel = a->result_scroll = 0;
+        if (!a->search_yt || a->query[0]) run_search(a);
+      }
+      break;
     case ACT_R1:
-      a->filter = (a->filter + 1) % 3;
-      run_search(a);
+      if (!a->search_yt) {
+        a->filter = (a->filter + 1) % 3;
+        run_search(a);
+      }
       break;
     case ACT_TEXT_ENTER:
       close_keyboard(a);
@@ -1799,6 +2035,32 @@ static void on_countdown(app_t *a, action_t act) {
   }
 }
 
+static void draw_downloading(app_t *a, const char *singer_name, const char *display, int pct) {
+  ui_t *ui = &a->ui;
+  draw_header(a, "", NULL);
+  const int w = 1120, h = 440, x = (UI_W - w) / 2, y = (UI_H - h) / 2 - 20;
+  ui_card(ui, x, y, w, h, 24);
+  ui_badge(ui, x + 48, y + 40, "YOUTUBE", UI_BRAND_2, 0xFFFFFF, 0);
+  ui_text(ui, FONT_HEADING, singer_name, x + 48, y + 104, UI_TEXT, ALIGN_LEFT, w - 96);
+  ui_text(ui, FONT_BODY, display, x + 48, y + 168, UI_TEXT_2, ALIGN_LEFT, w - 96);
+
+  char ptxt[96];
+  snprintf(ptxt, sizeof ptxt, TR("Downloading from YouTube... %d%%", "Baixando do YouTube... %d%%"), pct);
+  ui_text(ui, FONT_BODY_B, ptxt, x + 48, y + 258, UI_ACCENT, ALIGN_LEFT, w - 96);
+
+  const int bx = x + 48, by = y + 322, bw = w - 96, bh = 22;
+  ui_box(ui, bx, by, bw, bh, 11, UI_FIELD, 255);
+  int fill = bw * pct / 100;
+  if (fill < 22) fill = 22;
+  if (fill > bw) fill = bw;
+  ui_gradient_box(ui, bx, by, fill, bh, 11);
+
+  static const ui_button_t b[] = {BTN_CIRCLE};
+  const char *const l[] = {TR("Cancel", "Cancelar")};
+  ui_footer(ui, b, l, 1);
+  ui_present(ui);
+}
+
 static void play_current(app_t *a) {
   singer_t *who;
   qsong_t *song = queue_current(&a->queue, &who);
@@ -1806,10 +2068,76 @@ static void play_current(app_t *a) {
     a->state = ST_IDLE;
     return;
   }
-  char path[1024], error[256];
+  char path[1024], play_path[1024], error[256], display[512], singer_name[64];
   snprintf(path, sizeof path, "%s", song->path);
+  snprintf(play_path, sizeof play_path, "%s", path);
+  snprintf(singer_name, sizeof singer_name, "%s", who->name);
+  songinfo_display(&song->info, display, sizeof display);
   int id = song->id;
-  printf("[app] vez de %s: %s\n", who->name, path);
+  int semitones = song->semitones;
+  printf("[app] vez de %s: %s\n", singer_name, path);
+
+  /* Se for YouTube (yt://), garante o .mp4 no cache local (com tela de progresso se faltar). */
+  char yt_id[12];
+  if (yt_extract_id(path, yt_id)) {
+    char cached[512];
+    snprintf(cached, sizeof cached, "%s/%s.mp4", YT_CACHE_DIR, yt_id);
+    struct stat cst;
+    if (stat(cached, &cst) == 0 && S_ISREG(cst.st_mode) && cst.st_size > 0) {
+      utime(cached, NULL);
+      snprintf(play_path, sizeof play_path, "%s", cached);
+    } else {
+      yt_prefetch_request(&a->yt_pre, yt_id, g_lang);
+      a->downloading_id = id;
+      a->downloading_pct = 0;
+      a->download_abort = 0;
+      publish_state(a);
+      int last_pct = -1;
+      int ready = 0;
+      error[0] = '\0';
+      while (!a->download_abort) {
+        int pct = 0;
+        yt_prefetch_state_t pst = yt_prefetch_status(&a->yt_pre, yt_id, &pct,
+                                                     play_path, sizeof play_path,
+                                                     error, sizeof error);
+        if (pst == YT_PREFETCH_READY && play_path[0]) {
+          ready = 1;
+          break;
+        }
+        if (pst == YT_PREFETCH_FAILED) break;
+        if (pct != last_pct) {
+          last_pct = pct;
+          a->downloading_pct = pct;
+          draw_downloading(a, singer_name, display, pct);
+          publish_state(a);
+        }
+        mixer_ambient_tick(a->mixer);
+        service_phones(a, NULL);
+        action_t act = poll_action(a, 30);
+        if (act == ACT_CIRCLE) a->download_abort = 1;
+        else if (act == ACT_QUIT) { a->download_abort = 1; a->state = ST_EXIT; }
+      }
+      int abort_kind = a->download_abort;
+      a->downloading_id = 0;
+      a->downloading_pct = 0;
+      a->download_abort = 0;
+      if (!ready) {
+        yt_prefetch_cancel(&a->yt_pre, yt_id);
+        int skip_idx = -1;
+        (void)queue_find_song(&a->queue, id, &skip_idx, NULL);
+        if (a->state == ST_EXIT) return;
+        if (abort_kind == 2) {
+          queue_skip_turn_from(&a->queue, skip_idx);
+        } else {
+          if (abort_kind == 0)
+            show_toast(a, error[0] ? error : TR("Couldn't download from YouTube.", "Não consegui baixar do YouTube."));
+          queue_complete(&a->queue, id);
+        }
+        after_turn(a);
+        return;
+      }
+    }
+  }
 
   static const playback_overlay_t overlay_fns = {
     NULL, overlay_open, overlay_draw, overlay_event, overlay_animating,
@@ -1820,17 +2148,16 @@ static void play_current(app_t *a) {
 
   reset_nav(a);
   a->playing_id = id;
-  a->playing_semitones = song->semitones;
+  a->playing_semitones = semitones;
   a->playing_paused = 0;
   a->ending_soon = 0;
   a->ticker.cache_key[0] = '\0';
   a->last_ticker_h = 0;
   a->prepare_cache_key[0] = '\0';
   publish_state(a);
-  char display[512];
-  songinfo_display(&song->info, display, sizeof display);
+  prefetch_next_yt(a);
   mixer_ambient_set_allowed(a->mixer, 0);
-  playback_result_t r = playback_play(a->win, &a->osd, a->mixer, &overlay, path, display,
+  playback_result_t r = playback_play(a->win, &a->osd, a->mixer, &overlay, play_path, display,
                                       &a->playing_semitones, &a->volume, &a->cfg.av_offset_ms,
                                       &a->cfg.applause_enabled, error, sizeof error);
   mixer_ambient_set_allowed(a->mixer, 1);
@@ -1900,6 +2227,10 @@ int main(void) {
   osd_init(&a->osd, &a->ui);
   ticker_init(&a->ticker);
   (void)net_http_global_init();
+  mkdir(YT_CACHE_DIR, 0755);
+  yt_cache_clean_temps(YT_CACHE_DIR);
+  yt_prefetch_start(&a->yt_pre, YT_CACHE_DIR);
+  pthread_mutex_init(&a->yt_search_lock, NULL);
   queue_init(&a->queue);
   browser_init(&a->browser);
   library_init(&a->library);
@@ -1924,7 +2255,10 @@ int main(void) {
   refresh_wifi_qr(a);
   if (a->state_json && a->admin_json) {
     a->server = server_start(SERVER_PORT, &a->library, www_index_html, www_index_html_size, wake_main, a);
-    if (a->server) server_set_admin_pin(a->server, a->cfg.admin_pin);
+    if (a->server) {
+      server_set_admin_pin(a->server, a->cfg.admin_pin);
+      server_set_youtube_mode(a->server, a->cfg.youtube_mode);
+    }
   }
   printf("[app] celulares: %s (%s)\n", a->url, a->server ? "servidor ok" : "servidor falhou");
 
@@ -1962,6 +2296,7 @@ int main(void) {
     state_t before = a->state;
     int had_cmd = a->server && server_pending(a->server);
     service_phones(a, NULL);
+    if (collect_tv_yt_search(a)) dirty = 1;
     if (had_cmd || a->queue.version != version || a->state != before) dirty = 1;
 
     /* Teclado do PS5 fechado sem OK = cancelado. */
@@ -1984,7 +2319,7 @@ int main(void) {
       case ST_IDLE: on_idle(a, act); break;
       case ST_SEARCH:
         on_search(a, act);
-        if (!a->library.scanning && library_count(&a->library) != a->result_library_count) {
+        if (!a->search_yt && !a->library.scanning && library_count(&a->library) != a->result_library_count) {
           run_search(a);
           dirty = 1;
         }
@@ -2026,6 +2361,9 @@ int main(void) {
   ticker_free(&a->ticker);
   if (a->prepare_surf) SDL_FreeSurface(a->prepare_surf);
   server_stop(a->server);
+  stop_tv_yt_search(a);
+  pthread_mutex_destroy(&a->yt_search_lock);
+  yt_prefetch_stop(&a->yt_pre);
   net_http_global_cleanup();
   mixer_free(a->mixer);
   free(a->state_json);

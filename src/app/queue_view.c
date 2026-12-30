@@ -128,6 +128,8 @@ void queue_view_draw(ui_t *ui, queue_t *q, queue_view_t *v, int playing_id) {
       snprintf(st, sizeof st, TR("Key %+d", "Tom %+d"), song->semitones);
       right -= ui_badge(ui, right, y + 9, st, UI_FIELD, UI_BRAND_2, 1) + 16;
     }
+    if (strcmp(songinfo_format_label(song->path), "YOUTUBE") == 0)
+      right -= ui_badge(ui, right, y + 9, "YOUTUBE", UI_BRAND_2, 0xFFFFFF, 1) + 16;
     ui_text(ui, (i == v->sel) ? FONT_BODY_B : FONT_BODY, line, 168, y + 6, (i == v->sel && v->grabbed) ? 0xFFFFFF : UI_TEXT, ALIGN_LEFT, right - 168);
   }
 

@@ -27,6 +27,7 @@ typedef enum {
   ITEM_AMBIENT,
   ITEM_AMBIENT_VOL,
   ITEM_AMBIENT_SRC,
+  ITEM_YOUTUBE,
   ITEM_WIFI_QR,
   ITEM_ADMIN_PIN,
   ITEM_LANG,
@@ -218,6 +219,22 @@ void settings_view_draw(ui_t *ui, const config_t *cfg, settings_view_t *v,
           snprintf(val, sizeof val, "%s", TR("Built-in", "Embutidas"));
         }
         break;
+      case ITEM_YOUTUBE:
+        label = TR("YouTube search", "Busca no YouTube");
+        snprintf(sub, sizeof sub, "%s",
+                 TR("Stream ad-free YouTube karaoke with key change & Bluetooth sync",
+                    "Busca karaokês do YouTube sem anúncios, com ajuste de tom e Bluetooth"));
+        if (cfg->youtube_mode == 0) {
+          snprintf(val, sizeof val, "%s", TR("OFF", "DESLIGADO"));
+          val_bg = UI_FIELD; val_fg = UI_TEXT_2;
+        } else if (cfg->youtube_mode == 1) {
+          snprintf(val, sizeof val, "%s", TR("Admin & TV", "Só Admin e TV"));
+          val_bg = UI_PANEL_HI; val_fg = UI_WARN;
+        } else {
+          snprintf(val, sizeof val, "%s", TR("Everyone", "Todos"));
+          val_bg = UI_BRAND; val_fg = 0xFFFFFF;
+        }
+        break;
       case ITEM_WIFI_QR:
         label = TR("Wi-Fi QR on home screen", "QR do Wi-Fi na tela inicial");
         if (cfg->wifi_ssid[0])
@@ -348,6 +365,9 @@ sv_result_t settings_view_act(config_t *cfg, settings_view_t *v, sv_action_t act
     case ITEM_AMBIENT_SRC:
       if (act == SV_CROSS) return SV_RES_PICK_AMBIENT_FOLDER;
       cfg->ambient_use_folder = !cfg->ambient_use_folder;
+      return SV_RES_SAVED;
+    case ITEM_YOUTUBE:
+      cfg->youtube_mode = (cfg->youtube_mode + dir + 3) % 3;
       return SV_RES_SAVED;
     case ITEM_WIFI_QR:
       cfg->wifi_qr_enabled = !cfg->wifi_qr_enabled;
