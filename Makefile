@@ -15,7 +15,7 @@ TITLE_ID := PLKR00001
 APP := build/app.elf
 APP_SRCS := src/app/main.c src/app/player.c src/app/cdg.c src/app/kzip.c src/app/osd.c src/app/pitch.c \
 	src/app/playback.c src/app/ui.c src/app/assets.c src/app/songinfo.c src/app/queue.c src/app/browser.c src/app/library.c src/app/queue_view.c \
-	src/app/server.c src/app/i18n.c src/app/config.c src/app/jbuf.c src/app/settings_view.c vendor/qrcodegen/qrcodegen.c
+	src/app/server.c src/app/i18n.c src/app/config.c src/app/jbuf.c src/app/settings_view.c src/app/applause.c src/app/mixer.c vendor/qrcodegen/qrcodegen.c
 APP_PKGS := sdl2 SDL2_gfx SDL2_ttf SDL2_image minizip libmicrohttpd libavformat libavcodec libswscale libswresample libavutil
 # DEV=1 (padrão) liga as ferramentas de desenvolvimento (prints e controle
 # simulado pela rede); a versão pública é feita com DEV=0.
@@ -37,7 +37,7 @@ LAUNCHER_LIBS := -lkernel_sys -lSceSystemService -lSceUserService -lSceAppInstUt
 
 all: $(LAUNCHER)
 
-$(APP): $(APP_SRCS) $(wildcard src/app/*.h) $(wildcard assets/fonts/*.ttf) assets/logo.png assets/icons/dualsense.png src/www/index.html
+$(APP): $(APP_SRCS) $(wildcard src/app/*.h) $(wildcard assets/fonts/*.ttf) assets/logo.png assets/icons/dualsense.png assets/aplausos.mp3 $(wildcard assets/ambient/*.mp3) src/www/index.html
 	@mkdir -p $(@D)
 	$(CC) $(APP_CFLAGS) -o $@ $(APP_SRCS) $(APP_LIBS)
 

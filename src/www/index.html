@@ -237,7 +237,10 @@
         <button id="adm-restart" class="btn ghost" data-i18n="admRestart"></button>
         <button id="adm-skip" class="btn ghost" data-i18n="admSkip"></button>
       </div>
-      <button id="adm-finish" class="btn danger" style="width:100%;margin-top:10px" data-i18n="admFinish"></button>
+      <div class="grid2">
+        <button id="adm-applause" class="btn ghost" data-i18n="admApplause"></button>
+        <button id="adm-finish" class="btn danger" data-i18n="admFinish"></button>
+      </div>
     </div>
 
     <div class="card" style="margin-top:12px">
@@ -317,6 +320,21 @@
       <div class="ctrl-row">
         <div><div class="lbl" data-i18n="admQrPlaying"></div></div>
         <button class="switch" data-cfg-bool="show_qr_playing"></button>
+      </div>
+      <div class="ctrl-row">
+        <div><div class="lbl" data-i18n="admAutoApplause"></div><div class="sub" data-i18n="admAutoApplauseSub"></div></div>
+        <button class="switch" data-cfg-bool="applause_enabled"></button>
+      </div>
+      <div class="ctrl-row">
+        <div><div class="lbl" data-i18n="admAmbient"></div><div class="sub" data-i18n="admAmbientSub"></div></div>
+        <button class="switch" data-cfg-bool="ambient_enabled"></button>
+      </div>
+      <div class="ctrl-row">
+        <div class="lbl" data-i18n="admAmbientVol"></div>
+        <b id="cfg-amb-vol-val" style="color:var(--accent)">35%</b>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;padding-bottom:6px">
+        <input id="cfg-amb-vol" type="range" min="10" max="100" step="5" value="35">
       </div>
     </div>
 
@@ -492,7 +510,9 @@ const I18N = {
     backGuest: 'Back to guest view', exitAdmin: 'Exit Admin',
     atabStage: 'Stage', atabQueue: 'Queue', atabParty: 'Party',
     admStart: 'Start show', admStartNow: 'Start now', admPause: 'Pause', admResume: 'Resume',
-    admRestart: 'Restart', admSkip: 'Skip turn', admFinish: 'Finish song', admBtSync: 'Bluetooth audio sync',
+    admRestart: 'Restart', admSkip: 'Skip turn', admFinish: 'Finish song', admApplause: '👏 Applause', admBtSync: 'Bluetooth audio sync',
+    admAutoApplause: 'Automatic applause', admAutoApplauseSub: 'Plays at the end of each song',
+    admAmbient: 'Ambient music', admAmbientSub: 'Plays between songs', admAmbientVol: 'Ambient volume',
     admAddFor: '+ Add song for guest', admSingerPh: 'Singer name',
     admPlaying: 'PLAYING', admPaused: 'PAUSED', admCountdownSt: (s) => `COUNTDOWN (${s}s)`, admIdle: 'IDLE',
     admNoSongs: 'Queue is empty', admAway: 'Away', admBack: 'Back', admRemoveSingerAsk: (n) => `Remove ${n} and all their songs?`,
@@ -528,7 +548,9 @@ const I18N = {
     backGuest: 'Voltar para convidado', exitAdmin: 'Sair do Admin',
     atabStage: 'Palco', atabQueue: 'Fila', atabParty: 'Festa',
     admStart: 'Iniciar show', admStartNow: 'Começar agora', admPause: 'Pausar', admResume: 'Retomar',
-    admRestart: 'Reiniciar', admSkip: 'Pular vez', admFinish: 'Terminar', admBtSync: 'Sincronia áudio Bluetooth',
+    admRestart: 'Reiniciar', admSkip: 'Pular vez', admFinish: 'Terminar', admApplause: '👏 Aplauso', admBtSync: 'Sincronia áudio Bluetooth',
+    admAutoApplause: 'Aplausos automáticos', admAutoApplauseSub: 'Toca no final de cada música',
+    admAmbient: 'Música ambiente', admAmbientSub: 'Toca nos intervalos', admAmbientVol: 'Volume da música ambiente',
     admAddFor: '+ Pedir para convidado', admSingerPh: 'Nome do cantor',
     admPlaying: 'TOCANDO', admPaused: 'PAUSADO', admCountdownSt: (s) => `CONTAGEM (${s}s)`, admIdle: 'PARADO',
     admNoSongs: 'Fila vazia', admAway: 'Ausente', admBack: 'Voltou', admRemoveSingerAsk: (n) => `Remover ${n} e todas as músicas?`,
@@ -1017,6 +1039,9 @@ function renderAdmin() {
   if (document.activeElement !== $('cfg-countdown')) $('cfg-countdown').value = String(cfg.countdown_sec || 10);
   if (document.activeElement !== $('cfg-limit')) $('cfg-limit').value = String(cfg.songs_per_singer || 5);
   if (document.activeElement !== $('cfg-ticker-count')) $('cfg-ticker-count').value = String(cfg.ticker_count || 3);
+  const ambv = cfg.ambient_volume || 35;
+  $('cfg-amb-vol-val').textContent = ambv + '%';
+  if (document.activeElement !== $('cfg-amb-vol')) $('cfg-amb-vol').value = String(ambv);
   if (!adminInputsInit) {
     $('cfg-ticker-msg').value = cfg.ticker_msg || '';
     $('cfg-wifi-ssid').value = cfg.wifi_ssid || '';
@@ -1038,6 +1063,7 @@ $('adm-start').onclick = () => admAct('/api/admin/playback', { action: adminStat
 $('adm-pause').onclick = () => admAct('/api/admin/playback', { action: 'pause' });
 $('adm-restart').onclick = () => admAct('/api/admin/playback', { action: 'restart' });
 $('adm-skip').onclick = () => admAct('/api/admin/playback', { action: 'skip' });
+$('adm-applause').onclick = () => admAct('/api/admin/playback', { action: 'applause' }, '👏');
 $('adm-finish').onclick = () => { if (confirm(t('finishAsk'))) admAct('/api/admin/playback', { action: 'finish' }); };
 
 function setAdmVol(v) { v = Math.max(0, Math.min(100, v)); admAct('/api/admin/volume', { value: v }); }
@@ -1072,6 +1098,8 @@ document.querySelectorAll('[data-cfg-bool]').forEach((b) => {
 $('cfg-countdown').onchange = (e) => admAct('/api/admin/config', { k: 'countdown_sec', v: e.target.value });
 $('cfg-limit').onchange = (e) => admAct('/api/admin/config', { k: 'songs_per_singer', v: e.target.value });
 $('cfg-ticker-count').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_count', v: e.target.value });
+$('cfg-amb-vol').oninput = (e) => { $('cfg-amb-vol-val').textContent = e.target.value + '%'; };
+$('cfg-amb-vol').onchange = (e) => admAct('/api/admin/config', { k: 'ambient_volume', v: e.target.value });
 $('save-ticker-msg').onclick = () => admAct('/api/admin/config', { k: 'ticker_msg', v: $('cfg-ticker-msg').value.trim() }, t('saved'));
 $('save-wifi').onclick = async () => {
   try {
