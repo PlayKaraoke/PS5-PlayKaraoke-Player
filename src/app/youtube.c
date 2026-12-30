@@ -451,3 +451,521 @@ void yt_cache_evict(const char *cache_dir, uint64_t max_bytes, const char *keep_
   }
   free(items);
 }
+
+#ifndef YT_PURE_ONLY
+#include <utime.h>
+#include <libavformat/avformat.h>
+
+#include "jbuf.h"
+#include "net_http.h"
+
+#define YT_BASE_URL "https://www.youtube.com/youtubei/v1/"
+#define YT_API_KEY "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+
+#define YT_UA_WEB "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)"
+#define YT_UA_VISIONOS "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+#define YT_UA_IOS_PRODUCER "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+
+static pthread_mutex_t g_yt_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_visitor_data[256] = "";
+
+static void get_visitor(char *out, size_t size) {
+  pthread_mutex_lock(&g_yt_lock);
+  snprintf(out, size, "%s", g_visitor_data);
+  pthread_mutex_unlock(&g_yt_lock);
+}
+
+static void set_visitor(const char *v) {
+  if (!v || !v[0]) return;
+  pthread_mutex_lock(&g_yt_lock);
+  snprintf(g_visitor_data, sizeof g_visitor_data, "%s", v);
+  pthread_mutex_unlock(&g_yt_lock);
+}
+
+int yt_search(const char *query, lang_t lang, yt_result_t *out, int max_out,
+              char *err, size_t err_size) {
+  if (err && err_size > 0) err[0] = '\0';
+  char qbuf[300];
+  yt_build_search_query(query, qbuf, sizeof qbuf);
+  if (!qbuf[0]) return 0;
+
+  char body[1024];
+  jbuf_t j;
+  jbuf_init(&j, body, sizeof body);
+  jbuf_printf(&j,
+              "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20260623.01.00\","
+              "\"hl\":\"%s\",\"gl\":\"BR\"}},\"query\":",
+              lang == LANG_PT ? "pt" : "en");
+  jbuf_str(&j, qbuf);
+  jbuf_raw(&j, "}");
+
+  char visitor[256];
+  get_visitor(visitor, sizeof visitor);
+  char h_visitor[300];
+  const char *hdrs[8];
+  int nh = 0;
+  hdrs[nh++] = "Content-Type: application/json";
+  hdrs[nh++] = "Cookie: SOCS=CAI";
+  hdrs[nh++] = "Origin: https://www.youtube.com";
+  hdrs[nh++] = "User-Agent: " YT_UA_WEB;
+  hdrs[nh++] = "X-YouTube-Client-Name: 1";
+  hdrs[nh++] = "X-YouTube-Client-Version: 2.20260623.01.00";
+  if (visitor[0]) {
+    snprintf(h_visitor, sizeof h_visitor, "X-Goog-Visitor-Id: %s", visitor);
+    hdrs[nh++] = h_visitor;
+  }
+  hdrs[nh] = NULL;
+
+  char *resp = NULL;
+  size_t rlen = 0;
+  long status = 0;
+  int rc = net_http_request("POST", YT_BASE_URL "search" YT_API_KEY, hdrs,
+                            body, j.len, &resp, &rlen, &status, 4u << 20, 10);
+  if (rc != 0 || !resp) {
+    free(resp);
+    if (err && err_size > 0)
+      snprintf(err, err_size, "%s",
+               lang == LANG_PT ? "Não consegui acessar o YouTube. Verifique a internet."
+                               : "Couldn't reach YouTube. Check the internet connection.");
+    return -1;
+  }
+
+  char new_vis[256] = "";
+  int n = yt_parse_search_json(resp, rlen, out, max_out, new_vis, sizeof new_vis);
+  free(resp);
+  if (new_vis[0]) set_visitor(new_vis);
+  if (n < 0) {
+    if (err && err_size > 0)
+      snprintf(err, err_size, "%s",
+               lang == LANG_PT ? "Resposta inválida do YouTube." : "Invalid YouTube response.");
+    return -1;
+  }
+  return n;
+}
+
+static void ensure_visitor(lang_t lang) {
+  char v[256];
+  get_visitor(v, sizeof v);
+  if (v[0]) return;
+  yt_result_t dummy[1];
+  (void)yt_search("karaoke", lang, dummy, 1, NULL, 0);
+}
+
+typedef struct yt_client_profile {
+  const char *name;
+  const char *version;
+  const char *cid;
+  const char *ua;
+  const char *extra_json;
+} yt_client_profile_t;
+
+static const yt_client_profile_t kPlayerProfiles[2] = {
+  {
+    "VISIONOS", "1.02", "101", YT_UA_VISIONOS,
+    "\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\","
+    "\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"userAgent\":\"" YT_UA_VISIONOS "\""
+  },
+  {
+    "IOS_PRODUCER", "0.147.945", "117", YT_UA_IOS_PRODUCER,
+    "\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\","
+    "\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\",\"userAgent\":\"" YT_UA_IOS_PRODUCER "\""
+  },
+};
+
+static int resolve_with_profile(const yt_client_profile_t *prof, const char *video_id,
+                                lang_t lang, yt_streams_t *out) {
+  char body[1536];
+  snprintf(body, sizeof body,
+           "{\"context\":{\"client\":{\"clientName\":\"%s\",\"clientVersion\":\"%s\","
+           "\"hl\":\"%s\",\"gl\":\"BR\",%s}},"
+           "\"videoId\":\"%s\","
+           "\"playbackContext\":{\"contentPlaybackContext\":{\"html5Preference\":\"HTML5_PREF_WANTS\"}},"
+           "\"contentCheckOk\":true,\"racyCheckOk\":true}",
+           prof->name, prof->version, lang == LANG_PT ? "pt" : "en", prof->extra_json, video_id);
+
+  char visitor[256];
+  get_visitor(visitor, sizeof visitor);
+  char h_ua[320], h_cid[64], h_cver[64], h_vis[300];
+  snprintf(h_ua, sizeof h_ua, "User-Agent: %s", prof->ua);
+  snprintf(h_cid, sizeof h_cid, "X-YouTube-Client-Name: %s", prof->cid);
+  snprintf(h_cver, sizeof h_cver, "X-YouTube-Client-Version: %s", prof->version);
+
+  const char *hdrs[8];
+  int nh = 0;
+  hdrs[nh++] = "Content-Type: application/json";
+  hdrs[nh++] = "Cookie: SOCS=CAI";
+  hdrs[nh++] = "Origin: https://www.youtube.com";
+  hdrs[nh++] = h_ua;
+  hdrs[nh++] = h_cid;
+  hdrs[nh++] = h_cver;
+  if (visitor[0]) {
+    snprintf(h_vis, sizeof h_vis, "X-Goog-Visitor-Id: %s", visitor);
+    hdrs[nh++] = h_vis;
+  }
+  hdrs[nh] = NULL;
+
+  char *resp = NULL;
+  size_t rlen = 0;
+  long status = 0;
+  int rc = net_http_request("POST", YT_BASE_URL "player" YT_API_KEY, hdrs,
+                            body, strlen(body), &resp, &rlen, &status, 2u << 20, 12);
+  if (rc != 0 || !resp) {
+    free(resp);
+    snprintf(out->error, sizeof out->error, "http %ld", status);
+    return -1;
+  }
+  int ok = yt_parse_player_json(resp, rlen, out);
+  free(resp);
+  printf("[yt] player %s %s -> %s\n", prof->name, video_id, ok == 0 ? "ok" : out->error);
+  return ok;
+}
+
+typedef struct dl_prog {
+  int (*cb)(void *ctx, int pct);
+  void *ctx;
+  int base_pct;
+  int span_pct;
+  uint64_t expected_bytes;
+  int last_sent;
+} dl_prog_t;
+
+static int on_dl_progress(void *userdata, uint64_t got, uint64_t total) {
+  dl_prog_t *p = userdata;
+  if (!p->cb) return 0;
+  uint64_t denom = total > 0 ? total : p->expected_bytes;
+  int pct = p->base_pct;
+  if (denom > 0) {
+    uint64_t frac = (got * (uint64_t)p->span_pct) / denom;
+    if (frac > (uint64_t)p->span_pct) frac = (uint64_t)p->span_pct;
+    pct = p->base_pct + (int)frac;
+  }
+  if (pct != p->last_sent) {
+    p->last_sent = pct;
+    return p->cb(p->ctx, pct);
+  }
+  return 0;
+}
+
+static int find_stream(AVFormatContext *fmt, enum AVMediaType type) {
+  for (unsigned i = 0; i < fmt->nb_streams; i++)
+    if (fmt->streams[i]->codecpar->codec_type == type) return (int)i;
+  return -1;
+}
+
+/* Remuxa vídeo H.264 MP4 + áudio AAC M4A num único .mp4 sem re-encodar,
+ * intercalando leitura por DTS para manter uso de RAM mínimo. */
+static int remux_mp4(const char *vpath, const char *apath, const char *outpath,
+                     volatile int *cancel) {
+  AVFormatContext *vfmt = NULL, *afmt = NULL, *ofmt = NULL;
+  AVPacket *vpkt = av_packet_alloc();
+  AVPacket *apkt = av_packet_alloc();
+  int ret = -1;
+
+  if (!vpkt || !apkt) goto done;
+  if (avformat_open_input(&vfmt, vpath, NULL, NULL) < 0 ||
+      avformat_find_stream_info(vfmt, NULL) < 0) goto done;
+  if (avformat_open_input(&afmt, apath, NULL, NULL) < 0 ||
+      avformat_find_stream_info(afmt, NULL) < 0) goto done;
+
+  int vidx = find_stream(vfmt, AVMEDIA_TYPE_VIDEO);
+  int aidx = find_stream(afmt, AVMEDIA_TYPE_AUDIO);
+  if (vidx < 0 || aidx < 0) goto done;
+
+  if (avformat_alloc_output_context2(&ofmt, NULL, "mp4", outpath) < 0 || !ofmt) goto done;
+
+  AVStream *vin = vfmt->streams[vidx];
+  AVStream *ain = afmt->streams[aidx];
+  AVStream *vout = avformat_new_stream(ofmt, NULL);
+  AVStream *aout = avformat_new_stream(ofmt, NULL);
+  if (!vout || !aout) goto done;
+  if (avcodec_parameters_copy(vout->codecpar, vin->codecpar) < 0 ||
+      avcodec_parameters_copy(aout->codecpar, ain->codecpar) < 0) goto done;
+  vout->codecpar->codec_tag = 0;
+  aout->codecpar->codec_tag = 0;
+  vout->time_base = vin->time_base;
+  aout->time_base = ain->time_base;
+
+  if (avio_open(&ofmt->pb, outpath, AVIO_FLAG_WRITE) < 0) goto done;
+  if (avformat_write_header(ofmt, NULL) < 0) goto done;
+
+  int have_v = 0, have_a = 0, v_eof = 0, a_eof = 0;
+  int writes = 0;
+  while (1) {
+    if (cancel && *cancel) { ret = -2; goto done; }
+    while (!have_v && !v_eof) {
+      if (av_read_frame(vfmt, vpkt) < 0) { v_eof = 1; break; }
+      if (vpkt->stream_index == vidx) have_v = 1;
+      else av_packet_unref(vpkt);
+    }
+    while (!have_a && !a_eof) {
+      if (av_read_frame(afmt, apkt) < 0) { a_eof = 1; break; }
+      if (apkt->stream_index == aidx) have_a = 1;
+      else av_packet_unref(apkt);
+    }
+    if (!have_v && !have_a) break;
+
+    int pick_v = 0;
+    if (have_v && !have_a) {
+      pick_v = 1;
+    } else if (have_v && have_a) {
+      int64_t vt = vpkt->dts != AV_NOPTS_VALUE ? vpkt->dts : (vpkt->pts != AV_NOPTS_VALUE ? vpkt->pts : 0);
+      int64_t at = apkt->dts != AV_NOPTS_VALUE ? apkt->dts : (apkt->pts != AV_NOPTS_VALUE ? apkt->pts : 0);
+      pick_v = av_compare_ts(vt, vin->time_base, at, ain->time_base) <= 0;
+    }
+
+    AVPacket *p = pick_v ? vpkt : apkt;
+    AVStream *sin = pick_v ? vin : ain;
+    AVStream *sout = pick_v ? vout : aout;
+    av_packet_rescale_ts(p, sin->time_base, sout->time_base);
+    p->stream_index = sout->index;
+    p->pos = -1;
+    int werr = av_interleaved_write_frame(ofmt, p);
+    av_packet_unref(p);
+    if (pick_v) have_v = 0; else have_a = 0;
+    if (werr < 0) goto done;
+    writes++;
+  }
+
+  if (writes > 0 && av_write_trailer(ofmt) >= 0) ret = 0;
+
+done:
+  if (vpkt) av_packet_free(&vpkt);
+  if (apkt) av_packet_free(&apkt);
+  if (ofmt) {
+    if (ofmt->pb) avio_closep(&ofmt->pb);
+    avformat_free_context(ofmt);
+  }
+  if (afmt) avformat_close_input(&afmt);
+  if (vfmt) avformat_close_input(&vfmt);
+  if (ret != 0) unlink(outpath);
+  return ret;
+}
+
+int yt_ensure_cached(const char *cache_dir, const char *video_id, lang_t lang,
+                     char *out_mp4, size_t out_size,
+                     int (*progress_cb)(void *ctx, int pct), void *ctx,
+                     volatile int *cancel, char *err, size_t err_size) {
+  if (err && err_size > 0) err[0] = '\0';
+  if (!cache_dir || !yt_valid_id(video_id) || !out_mp4 || out_size == 0) return -1;
+
+  char final_path[512];
+  snprintf(final_path, sizeof final_path, "%s/%s.mp4", cache_dir, video_id);
+  struct stat st;
+  if (stat(final_path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+    utime(final_path, NULL); /* atualiza mtime para o LRU */
+    snprintf(out_mp4, out_size, "%s", final_path);
+    if (progress_cb) (void)progress_cb(ctx, 100);
+    return 0;
+  }
+
+  mkdir(cache_dir, 0755);
+  yt_cache_evict(cache_dir, YT_CACHE_MAX_BYTES, video_id);
+  ensure_visitor(lang);
+
+  char vpart[540], apart[540], tmp_mp4[540];
+  snprintf(vpart, sizeof vpart, "%s/%s.v.part", cache_dir, video_id);
+  snprintf(apart, sizeof apart, "%s/%s.a.part", cache_dir, video_id);
+  snprintf(tmp_mp4, sizeof tmp_mp4, "%s/%s.mp4.tmp", cache_dir, video_id);
+
+  for (int attempt = 0; attempt < 2; attempt++) {
+    if (cancel && *cancel) return -2;
+    const yt_client_profile_t *prof = &kPlayerProfiles[attempt];
+    yt_streams_t streams;
+    if (resolve_with_profile(prof, video_id, lang, &streams) != 0) continue;
+
+    char h_ua[320];
+    snprintf(h_ua, sizeof h_ua, "User-Agent: %s", prof->ua);
+    const char *dl_hdrs[] = {h_ua, NULL};
+    long http_code = 0;
+
+    if (streams.is_progressive) {
+      dl_prog_t dp = {progress_cb, ctx, 0, 99, streams.video_bytes, -1};
+      int drc = net_http_download_file(streams.video_url, dl_hdrs, tmp_mp4,
+                                       on_dl_progress, &dp, cancel, &http_code);
+      if (drc == -2) return -2;
+      if (drc == 0) {
+        if (rename(tmp_mp4, final_path) == 0) {
+          snprintf(out_mp4, out_size, "%s", final_path);
+          if (progress_cb) (void)progress_cb(ctx, 100);
+          return 0;
+        }
+        unlink(tmp_mp4);
+      }
+      continue;
+    }
+
+    /* Baixa vídeo H.264 (0..65%) + áudio AAC (65..95%) e remuxa (97..100%). */
+    dl_prog_t dpv = {progress_cb, ctx, 0, 65, streams.video_bytes, -1};
+    int vrc = net_http_download_file(streams.video_url, dl_hdrs, vpart,
+                                     on_dl_progress, &dpv, cancel, &http_code);
+    if (vrc == -2) { unlink(vpart); return -2; }
+    if (vrc != 0) { unlink(vpart); continue; }
+
+    dl_prog_t dpa = {progress_cb, ctx, 65, 30, streams.audio_bytes, -1};
+    int arc = net_http_download_file(streams.audio_url, dl_hdrs, apart,
+                                     on_dl_progress, &dpa, cancel, &http_code);
+    if (arc == -2) { unlink(vpart); unlink(apart); return -2; }
+    if (arc != 0) { unlink(vpart); unlink(apart); continue; }
+
+    if (progress_cb) (void)progress_cb(ctx, 97);
+    int rrc = remux_mp4(vpart, apart, tmp_mp4, cancel);
+    unlink(vpart);
+    unlink(apart);
+    if (rrc == -2) return -2;
+    if (rrc == 0) {
+      if (rename(tmp_mp4, final_path) == 0) {
+        snprintf(out_mp4, out_size, "%s", final_path);
+        if (progress_cb) (void)progress_cb(ctx, 100);
+        return 0;
+      }
+      unlink(tmp_mp4);
+    }
+  }
+
+  if (err && err_size > 0)
+    snprintf(err, err_size, "%s",
+             lang == LANG_PT ? "Não consegui baixar esse vídeo do YouTube."
+                             : "Couldn't download this YouTube video.");
+  return -1;
+}
+
+/* ---------- Prefetcher em segundo plano ---------- */
+
+static int prefetch_prog_cb(void *ctx, int pct) {
+  yt_prefetch_t *p = ctx;
+  pthread_mutex_lock(&p->lock);
+  if (pct > p->pct) p->pct = pct;
+  int stop = p->cancel_cur || p->stop_flag;
+  pthread_mutex_unlock(&p->lock);
+  return stop ? 1 : 0;
+}
+
+static void *prefetch_worker(void *arg) {
+  yt_prefetch_t *p = arg;
+  for (;;) {
+    pthread_mutex_lock(&p->lock);
+    while (!p->stop_flag && !p->has_job)
+      pthread_cond_wait(&p->cond, &p->lock);
+    if (p->stop_flag) {
+      pthread_mutex_unlock(&p->lock);
+      break;
+    }
+    char id[12];
+    snprintf(id, sizeof id, "%s", p->want_id);
+    lang_t lang = p->want_lang;
+    p->has_job = 0;
+    snprintf(p->cur_id, sizeof p->cur_id, "%s", id);
+    p->cancel_cur = 0;
+    p->state = YT_PREFETCH_RUNNING;
+    p->pct = 0;
+    p->mp4_path[0] = '\0';
+    p->error[0] = '\0';
+    pthread_mutex_unlock(&p->lock);
+
+    char mp4[512] = "", err[160] = "";
+    int rc = yt_ensure_cached(p->cache_dir, id, lang, mp4, sizeof mp4,
+                              prefetch_prog_cb, p, &p->cancel_cur, err, sizeof err);
+
+    pthread_mutex_lock(&p->lock);
+    if (strcmp(p->cur_id, id) == 0) {
+      if (rc == 0) {
+        p->state = YT_PREFETCH_READY;
+        p->pct = 100;
+        snprintf(p->mp4_path, sizeof p->mp4_path, "%s", mp4);
+      } else if (rc == -2 || p->cancel_cur) {
+        p->state = YT_PREFETCH_IDLE;
+        p->cur_id[0] = '\0';
+      } else {
+        p->state = YT_PREFETCH_FAILED;
+        snprintf(p->error, sizeof p->error, "%s", err);
+      }
+    }
+    pthread_mutex_unlock(&p->lock);
+  }
+  return NULL;
+}
+
+void yt_prefetch_start(yt_prefetch_t *p, const char *cache_dir) {
+  memset(p, 0, sizeof *p);
+  pthread_mutex_init(&p->lock, NULL);
+  pthread_cond_init(&p->cond, NULL);
+  snprintf(p->cache_dir, sizeof p->cache_dir, "%s", cache_dir ? cache_dir : "");
+  if (pthread_create(&p->thread, NULL, prefetch_worker, p) == 0) p->started = 1;
+}
+
+void yt_prefetch_stop(yt_prefetch_t *p) {
+  if (!p) return;
+  if (p->started) {
+    pthread_mutex_lock(&p->lock);
+    p->stop_flag = 1;
+    p->cancel_cur = 1;
+    pthread_cond_signal(&p->cond);
+    pthread_mutex_unlock(&p->lock);
+    pthread_join(p->thread, NULL);
+    p->started = 0;
+  }
+  pthread_cond_destroy(&p->cond);
+  pthread_mutex_destroy(&p->lock);
+}
+
+void yt_prefetch_request(yt_prefetch_t *p, const char *video_id, lang_t lang) {
+  if (!p || !p->started || !yt_valid_id(video_id)) return;
+  pthread_mutex_lock(&p->lock);
+  if (strcmp(p->cur_id, video_id) == 0 &&
+      (p->state == YT_PREFETCH_RUNNING || p->state == YT_PREFETCH_READY)) {
+    pthread_mutex_unlock(&p->lock);
+    return;
+  }
+  if (p->has_job && strcmp(p->want_id, video_id) == 0) {
+    pthread_mutex_unlock(&p->lock);
+    return;
+  }
+  snprintf(p->want_id, sizeof p->want_id, "%s", video_id);
+  p->want_lang = lang;
+  p->has_job = 1;
+  if (strcmp(p->cur_id, video_id) == 0 && p->state == YT_PREFETCH_FAILED) {
+    p->cur_id[0] = '\0';
+    p->state = YT_PREFETCH_IDLE;
+  } else if (p->state == YT_PREFETCH_RUNNING && strcmp(p->cur_id, video_id) != 0) {
+    p->cancel_cur = 1;
+  }
+  pthread_cond_signal(&p->cond);
+  pthread_mutex_unlock(&p->lock);
+}
+
+void yt_prefetch_cancel(yt_prefetch_t *p, const char *video_id) {
+  if (!p || !p->started) return;
+  pthread_mutex_lock(&p->lock);
+  if (!video_id || strcmp(p->cur_id, video_id) == 0)
+    p->cancel_cur = 1;
+  if (!video_id || strcmp(p->want_id, video_id) == 0) {
+    p->has_job = 0;
+    p->want_id[0] = '\0';
+  }
+  pthread_mutex_unlock(&p->lock);
+}
+
+yt_prefetch_state_t yt_prefetch_status(yt_prefetch_t *p, const char *video_id,
+                                       int *pct, char *mp4_out, size_t mp4_size,
+                                       char *err_out, size_t err_size) {
+  if (pct) *pct = 0;
+  if (mp4_out && mp4_size) mp4_out[0] = '\0';
+  if (err_out && err_size) err_out[0] = '\0';
+  if (!p || !yt_valid_id(video_id)) return YT_PREFETCH_IDLE;
+
+  pthread_mutex_lock(&p->lock);
+  yt_prefetch_state_t st = YT_PREFETCH_IDLE;
+  if (strcmp(p->cur_id, video_id) == 0) {
+    st = p->state;
+    if (pct) *pct = p->pct;
+    if (mp4_out && mp4_size && st == YT_PREFETCH_READY)
+      snprintf(mp4_out, mp4_size, "%s", p->mp4_path);
+    if (err_out && err_size && st == YT_PREFETCH_FAILED)
+      snprintf(err_out, err_size, "%s", p->error);
+  } else if (p->has_job && strcmp(p->want_id, video_id) == 0) {
+    st = YT_PREFETCH_RUNNING;
+  }
+  pthread_mutex_unlock(&p->lock);
+  return st;
+}
+#endif
