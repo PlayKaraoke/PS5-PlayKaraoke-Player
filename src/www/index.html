@@ -55,6 +55,13 @@
   .tag.mine { background: var(--brand); color: #fff; }
   .tag.away { background: rgba(236, 194, 135, .18); color: var(--warn); }
   .tag.now { background: var(--brand-2); color: #fff; }
+  .tag.yt { background: var(--brand-2); color: #fff; }
+  .seg { display: flex; gap: 6px; margin-bottom: 10px; background: var(--field); border: 1px solid var(--line);
+    border-radius: 12px; padding: 4px; }
+  .seg button { flex: 1; border: 0; background: none; color: var(--text-2); font-weight: 700; font-size: 14px;
+    padding: 9px 10px; border-radius: 9px; }
+  .seg button.on { background: var(--brand); color: #fff; }
+  .seg button.on.yt { background: var(--brand-2); color: #fff; }
   .muted { color: var(--text-3); font-size: 14px; }
   .big { font-size: 24px; font-weight: 800; margin: 4px 0; }
   .hero { background: linear-gradient(135deg, var(--brand-2), var(--brand)); border-radius: 22px; padding: 18px; margin-bottom: 14px; }
@@ -179,6 +186,10 @@
   <!-- Aba: buscar -->
   <section id="tab-search">
     <h2 data-i18n="searchTitle"></h2>
+    <div id="src-toggle" class="seg hidden">
+      <button type="button" class="on" data-src="hd" data-i18n="srcHd"></button>
+      <button type="button" class="yt" data-src="yt">YouTube</button>
+    </div>
     <form id="search-form" class="row-search">
       <input id="q" type="search" data-i18n-ph="searchPh" enterkeyhint="search" autocomplete="off">
       <button class="btn" data-i18n="searchBtn"></button>
@@ -321,8 +332,16 @@
         <div class="lbl" data-i18n="admAmbientVol"></div>
         <b id="cfg-amb-vol-val" style="color:var(--accent)">35%</b>
       </div>
-      <div style="display:flex;align-items:center;gap:10px;padding-bottom:6px">
+      <div style="display:flex;align-items:center;gap:10px;padding-bottom:6px;border-bottom:1px solid var(--line)">
         <input id="cfg-amb-vol" type="range" min="10" max="100" step="5" value="35">
+      </div>
+      <div class="ctrl-row">
+        <div><div class="lbl" data-i18n="admYtMode"></div><div class="sub" data-i18n="admYtSub"></div></div>
+        <select id="cfg-yt-mode" style="width:155px">
+          <option value="0" data-i18n="admYtOff"></option>
+          <option value="1" data-i18n="admYtAdmin"></option>
+          <option value="2" data-i18n="admYtAll"></option>
+        </select>
       </div>
     </div>
 
@@ -447,7 +466,14 @@
   <div class="stack" style="margin-top:0">
     <input id="adm-add-name" type="text" maxlength="40" list="adm-singers-dl" data-i18n-ph="admSingerPh">
     <datalist id="adm-singers-dl"></datalist>
-    <input id="adm-add-q" type="search" data-i18n-ph="searchPh" autocomplete="off">
+    <div id="adm-src-toggle" class="seg hidden" style="margin:2px 0 0">
+      <button type="button" class="on" data-adm-src="hd" data-i18n="srcHd"></button>
+      <button type="button" class="yt" data-adm-src="yt">YouTube</button>
+    </div>
+    <form id="adm-search-form" class="row-search">
+      <input id="adm-add-q" type="search" data-i18n-ph="searchPh" enterkeyhint="search" autocomplete="off">
+      <button class="btn sm" data-i18n="searchBtn"></button>
+    </form>
   </div>
   <p id="adm-add-msg" class="muted"></p>
   <ul id="adm-add-results" class="list"></ul>
@@ -582,6 +608,12 @@ const I18N = {
     admWifiPass: 'Wi-Fi password (empty = open)', admSaveWifi: 'Save Wi-Fi', admLibrary: 'Library',
     admRescan: 'Rescan drive', admChangePin: 'Change Admin PIN', saved: 'Saved!',
     libCount: (n, sc) => sc ? `Scanning… (${n} songs)` : `${n} songs indexed`,
+    srcHd: 'USB Drive', searchYtPh: 'Song or artist on YouTube', ytHint: 'Type a song name and tap Search.',
+    downloadingTurn: (p) => `Downloading from YouTube… ${p}%`,
+    admDownloadingSt: (p) => `DOWNLOADING (${p}%)`, admDownloadingTag: 'DOWNLOADING',
+    cancelDlAsk: 'Cancel the YouTube download?',
+    admYtMode: 'YouTube search', admYtSub: 'Ad-free karaoke with key change & Bluetooth sync',
+    admYtOff: 'Off', admYtAdmin: 'Admin & TV', admYtAll: 'Everyone',
   },
   pt: {
     tagline: 'Peça músicas para cantar na TV.', namePh: 'Seu nome', enter: 'Entrar', adminOpen: 'Acesso Admin',
@@ -624,6 +656,12 @@ const I18N = {
     admWifiPass: 'Senha do Wi-Fi (vazio = aberta)', admSaveWifi: 'Salvar Wi-Fi', admLibrary: 'Biblioteca',
     admRescan: 'Reescanear HD', admChangePin: 'Trocar PIN do Admin', saved: 'Salvo!',
     libCount: (n, sc) => sc ? `Buscando… (${n} músicas)` : `${n} músicas indexadas`,
+    srcHd: 'HD USB', searchYtPh: 'Música ou artista no YouTube', ytHint: 'Digite o nome da música e toque em Buscar.',
+    downloadingTurn: (p) => `Baixando do YouTube… ${p}%`,
+    admDownloadingSt: (p) => `BAIXANDO (${p}%)`, admDownloadingTag: 'BAIXANDO',
+    cancelDlAsk: 'Cancelar o download do YouTube?',
+    admYtMode: 'Busca no YouTube', admYtSub: 'Karaokê sem anúncios, com ajuste de tom e Bluetooth',
+    admYtOff: 'Desligado', admYtAdmin: 'Só Admin e TV', admYtAll: 'Todos',
   },
 };
 
@@ -635,6 +673,8 @@ function applyLang() {
   document.documentElement.lang = lang === 'pt' ? 'pt-BR' : 'en';
   document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll('[data-i18n-ph]').forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
+  $('q').placeholder = searchSrc === 'yt' ? t('searchYtPh') : t('searchPh');
+  $('adm-add-q').placeholder = admSearchSrc === 'yt' ? t('searchYtPh') : t('searchPh');
   document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('on', b.dataset.lang === lang));
   $('sound-toggle').textContent = soundOn ? '🔔' : '🔕';
   $('sound-toggle').classList.toggle('on', soundOn);
@@ -658,6 +698,8 @@ let adminState = null;
 let adminMode = false;
 let adminPin = sstore.get('pk_admin_pin') || '';
 let filter = 0;
+let searchSrc = 'hd';
+let admSearchSrc = 'hd';
 let pending = null;
 let alertedTurnKey = '';
 let warnedNextKey = '';
@@ -784,7 +826,24 @@ $('atab-btn-stage').onclick = () => setAdminTab('stage');
 $('atab-btn-queue').onclick = () => setAdminTab('queue');
 $('atab-btn-party').onclick = () => setAdminTab('party');
 
-/* ---------- Busca convidado (debounce + AbortController) ---------- */
+/* ---------- Busca convidado (debounce no HD; submit no YouTube) ---------- */
+function setSearchSrc(src) {
+  if (searchSrc === src) return;
+  searchSrc = src;
+  clearTimeout(searchTimer);
+  if (searchAbort) { searchAbort.abort(); searchAbort = null; }
+  document.querySelectorAll('[data-src]').forEach((b) => b.classList.toggle('on', b.dataset.src === src));
+  $('filters').classList.toggle('hidden', src === 'yt');
+  $('q').placeholder = src === 'yt' ? t('searchYtPh') : t('searchPh');
+  $('results').innerHTML = '';
+  if (src === 'yt') {
+    $('search-msg').textContent = $('q').value.trim() ? '' : t('ytHint');
+    if ($('q').value.trim()) search();
+  } else {
+    search();
+  }
+}
+document.querySelectorAll('[data-src]').forEach((b) => { b.onclick = () => setSearchSrc(b.dataset.src); });
 document.querySelectorAll('[data-filter]').forEach((chip) => {
   chip.onclick = () => {
     filter = Number(chip.dataset.filter);
@@ -794,6 +853,7 @@ document.querySelectorAll('[data-filter]').forEach((chip) => {
 });
 $('search-form').onsubmit = (e) => { e.preventDefault(); $('q').blur(); clearTimeout(searchTimer); search(); };
 $('q').addEventListener('input', () => {
+  if (searchSrc === 'yt') return;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(search, 250);
 });
@@ -803,6 +863,34 @@ async function search() {
   searchAbort = new AbortController();
   const q = $('q').value.trim();
   const list = $('results');
+  if (searchSrc === 'yt') {
+    if (!q) { list.innerHTML = ''; $('search-msg').textContent = t('ytHint'); return; }
+    $('search-msg').textContent = t('searching');
+    try {
+      const res = await fetch('/api/yt/search?' + new URLSearchParams({ q }), { cache: 'no-store', signal: searchAbort.signal });
+      const body = await res.json();
+      list.innerHTML = '';
+      if (!res.ok || body.error) { $('search-msg').textContent = body.error || t('searchFail'); return; }
+      const results = body.results || [];
+      $('search-msg').textContent = results.length === 0 ? t('nothing') : '';
+      for (const song of results) {
+        const li = document.createElement('li');
+        li.className = 'item';
+        const info = document.createElement('div');
+        info.className = 'info';
+        const title = document.createElement('div'); title.className = 't'; title.textContent = song.title;
+        const a = document.createElement('div'); a.className = 'a'; a.textContent = [song.artist, song.duration].filter(Boolean).join(' · ');
+        info.append(title, a);
+        const tag = document.createElement('span'); tag.className = 'tag yt'; tag.textContent = 'YOUTUBE';
+        li.append(info, tag);
+        li.onclick = () => confirmSong(song);
+        list.append(li);
+      }
+    } catch (e) {
+      if (e.name !== 'AbortError') $('search-msg').textContent = t('searchFail');
+    }
+    return;
+  }
   $('search-msg').textContent = t('searching');
   try {
     const res = await fetch('/api/search?' + new URLSearchParams({ q, f: filter }), { cache: 'no-store', signal: searchAbort.signal });
@@ -820,7 +908,7 @@ async function search() {
       const title = document.createElement('div'); title.className = 't'; title.textContent = song.title;
       const a = document.createElement('div'); a.className = 'a'; a.textContent = [song.artist, song.code].filter(Boolean).join(' · ');
       info.append(title, a);
-      const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = song.format;
+      const tag = document.createElement('span'); tag.className = 'tag' + (song.format === 'YOUTUBE' ? ' yt' : ''); tag.textContent = song.format;
       li.append(info, tag);
       li.onclick = () => confirmSong(song);
       list.append(li);
@@ -833,7 +921,7 @@ async function search() {
 function confirmSong(song) {
   pending = song;
   $('sheet-title').textContent = song.title;
-  $('sheet-artist').textContent = [song.artist, song.code, song.format].filter(Boolean).join(' · ');
+  $('sheet-artist').textContent = [song.artist, song.duration || song.code, song.format].filter(Boolean).join(' · ');
   $('sheet').classList.remove('hidden');
 }
 $('sheet-cancel').onclick = () => $('sheet').classList.add('hidden');
@@ -869,16 +957,23 @@ function songsBeforeMe() {
 
 function render() {
   if (!state || adminMode) return;
+  const ytGuest = !!state.yt_guest;
+  $('src-toggle').classList.toggle('hidden', !ytGuest);
+  if (!ytGuest && searchSrc === 'yt') setSearchSrc('hd');
+
   const me = mySinger();
-  const singingNow = !!(state.now && state.now.c === myTag);
+  const singingNow = !!(state.mode === 'playing' && state.now && state.now.c === myTag);
+  const downloadingNow = !!(state.mode === 'downloading' && state.now && state.now.c === myTag);
   const firstActive = state.rotation.find((s) => !s.away && s.songs.length > 0);
   const myCountdown = state.mode === 'countdown' && firstActive && firstActive.c === myTag;
 
-  /* Alerta forte na contagem da SUA vez */
-  $('countdown-turn').classList.toggle('hidden', !myCountdown);
-  if (myCountdown) {
-    const song = firstActive.songs[0];
-    $('cd-turn-label').textContent = t('yourTurnCountdown')(state.countdown);
+  /* Alerta forte na contagem ou download da SUA vez */
+  $('countdown-turn').classList.toggle('hidden', !(myCountdown || downloadingNow));
+  if (myCountdown || downloadingNow) {
+    const song = downloadingNow ? state.now.song : firstActive.songs[0];
+    $('cd-turn-label').textContent = downloadingNow
+      ? t('downloadingTurn')(state.download_pct || 0)
+      : t('yourTurnCountdown')(state.countdown);
     $('cd-turn-title').textContent = song.title;
     $('cd-turn-artist').textContent = song.artist;
     const key = 'cd-' + song.id;
@@ -906,7 +1001,7 @@ function render() {
   /* Aviso leve: você é o próximo nos últimos 25s */
   const mineSongs = me ? me.songs.filter((s) => !(state.now && s.id === state.now.song.id)) : [];
   const before = songsBeforeMe();
-  const warnNext = !singingNow && !myCountdown && state.ending_soon && before === 0 && mineSongs.length > 0;
+  const warnNext = !singingNow && !myCountdown && !downloadingNow && state.ending_soon && before === 0 && mineSongs.length > 0;
   $('next-warn').classList.toggle('hidden', !warnNext);
   if (warnNext) {
     $('next-warn-song').textContent = line(mineSongs[0]);
@@ -919,8 +1014,9 @@ function render() {
 
   /* Minha vez */
   const turn = $('turn');
-  if (singingNow || myCountdown) {
-    turn.innerHTML = `<div class="big">${t('yourTurnBig')}</div><div class="muted">${t('enjoy')}</div>`;
+  if (singingNow || myCountdown || downloadingNow) {
+    const sub = downloadingNow ? t('downloadingTurn')(state.download_pct || 0) : t('enjoy');
+    turn.innerHTML = `<div class="big">${t('yourTurnBig')}</div><div class="muted">${sub}</div>`;
   } else if (!mineSongs.length) {
     turn.innerHTML = `<div class="big">${t('noSongsBig')}</div><div class="muted">${t('noSongsHint')}</div>`;
   } else {
@@ -941,13 +1037,15 @@ function render() {
     const a = document.createElement('div'); a.className = 'a';
     a.textContent = [song.artist, t('keyWord') + pitchText(song.semitones)].filter(Boolean).join(' · ');
     info.append(title, a);
+    li.append(info);
+    if (song.format === 'YOUTUBE') { const yt = document.createElement('span'); yt.className = 'tag yt'; yt.textContent = 'YOUTUBE'; li.append(yt); }
     const down = document.createElement('button'); down.className = 'mini'; down.textContent = '−';
     down.onclick = () => setPitch(song, song.semitones - 1);
     const up = document.createElement('button'); up.className = 'mini'; up.textContent = '+';
     up.onclick = () => setPitch(song, song.semitones + 1);
     const x = document.createElement('button'); x.className = 'mini x'; x.textContent = t('cancel');
     x.onclick = () => cancelSong(song);
-    li.append(info, down, up, x);
+    li.append(down, up, x);
     mine.append(li);
   });
 
@@ -960,11 +1058,12 @@ function render() {
     const li = document.createElement('li'); li.className = 'item';
     const info = document.createElement('div'); info.className = 'info';
     const title = document.createElement('div'); title.className = 't'; title.textContent = s.name;
-    const playing = !!(state.now && s.songs[0].id === state.now.song.id);
+    const playing = !!(state.mode === 'playing' && state.now && s.songs[0].id === state.now.song.id);
     const a = document.createElement('div'); a.className = 'a';
     a.textContent = (playing ? t('singing') : t('next')) + line(s.songs[0]);
     info.append(title, a);
     li.append(info);
+    if (s.songs[0].format === 'YOUTUBE') { const yt = document.createElement('span'); yt.className = 'tag yt'; yt.textContent = 'YOUTUBE'; li.append(yt); }
     if (s.away) { const tag = document.createElement('span'); tag.className = 'tag away'; tag.textContent = t('away'); li.append(tag); }
     if (s.c === myTag) { const tag = document.createElement('span'); tag.className = 'tag mine'; tag.textContent = t('you'); li.append(tag); }
     rot.append(li);
@@ -996,12 +1095,18 @@ function renderAdmin() {
   if (!adminState || !adminMode) return;
   const s = adminState, cfg = s.config || {};
   const playing = s.mode === 'playing';
+  const downloading = s.mode === 'downloading';
+  const activeStage = playing || downloading;
   const cd = s.mode === 'countdown';
   const firstActive = s.rotation.find((x) => !x.away && x.songs.length > 0);
+  const ytAdmin = (cfg.youtube_mode ?? 2) >= 1;
+  $('adm-src-toggle').classList.toggle('hidden', !ytAdmin);
+  if (!ytAdmin && admSearchSrc === 'yt') setAdmSearchSrc('hd');
 
-  $('adm-status').textContent = playing ? (s.paused ? t('admPaused') : t('admPlaying'))
+  $('adm-status').textContent = downloading ? t('admDownloadingSt')(s.download_pct || 0)
+    : playing ? (s.paused ? t('admPaused') : t('admPlaying'))
     : cd ? t('admCountdownSt')(s.countdown) : t('admIdle');
-  if (playing && s.now) {
+  if (activeStage && s.now) {
     $('adm-singer').textContent = s.now.singer;
     $('adm-song').textContent = line(s.now.song);
   } else if (firstActive) {
@@ -1013,12 +1118,12 @@ function renderAdmin() {
   }
 
   $('adm-start').textContent = cd ? t('admStartNow') : t('admStart');
-  $('adm-start').disabled = playing || !firstActive;
+  $('adm-start').disabled = activeStage || !firstActive;
   $('adm-pause').textContent = s.paused ? t('admResume') : t('admPause');
   $('adm-pause').disabled = !playing;
   $('adm-restart').disabled = !playing;
-  $('adm-skip').disabled = !playing && !firstActive;
-  $('adm-finish').disabled = !playing;
+  $('adm-skip').disabled = !activeStage && !firstActive;
+  $('adm-finish').disabled = !activeStage;
 
   $('adm-vol-val').textContent = s.volume + '%';
   if (document.activeElement !== $('adm-vol-slider')) $('adm-vol-slider').value = s.volume;
@@ -1038,22 +1143,22 @@ function renderAdmin() {
     rotEl.innerHTML = `<div class="card muted center">${t('queueEmpty')}</div>`;
   } else {
     s.rotation.forEach((sg, idx) => {
-      const isPlayingSinger = playing && s.now && sg.id === s.now.singer_id;
+      const isPlayingSinger = activeStage && s.now && sg.id === s.now.singer_id;
       const card = document.createElement('div'); card.className = 'singer-card';
       const head = document.createElement('div'); head.className = 'singer-head';
       const titleWrap = document.createElement('div');
       titleWrap.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap';
       const nm = document.createElement('b'); nm.textContent = `#${idx + 1} ${sg.name}`;
       titleWrap.append(nm);
-      if (isPlayingSinger) { const b = document.createElement('span'); b.className = 'tag now'; b.textContent = t('admPlaying'); titleWrap.append(b); }
+      if (isPlayingSinger) { const b = document.createElement('span'); b.className = 'tag now'; b.textContent = downloading ? t('admDownloadingTag') : t('admPlaying'); titleWrap.append(b); }
       if (sg.away) { const b = document.createElement('span'); b.className = 'tag away'; b.textContent = t('away'); titleWrap.append(b); }
 
       const acts = document.createElement('div'); acts.className = 'singer-acts';
       const up = document.createElement('button'); up.className = 'mini'; up.textContent = '↑';
-      up.disabled = idx === 0 || (playing && idx === 1);
+      up.disabled = idx === 0 || (activeStage && idx === 1);
       up.onclick = () => admAct('/api/admin/queue/move_singer', { from: idx, to: idx - 1 });
       const dn = document.createElement('button'); dn.className = 'mini'; dn.textContent = '↓';
-      dn.disabled = idx === s.rotation.length - 1 || (playing && idx === 0);
+      dn.disabled = idx === s.rotation.length - 1 || (activeStage && idx === 0);
       dn.onclick = () => admAct('/api/admin/queue/move_singer', { from: idx, to: idx + 1 });
       const aw = document.createElement('button'); aw.className = 'mini' + (sg.away ? ' warn' : '');
       aw.textContent = sg.away ? t('admBack') : t('admAway');
@@ -1070,7 +1175,7 @@ function renderAdmin() {
         ul.innerHTML = `<li class="muted">${t('empty')}</li>`;
       } else {
         sg.songs.forEach((song, j) => {
-          const isCurSong = playing && s.now && song.id === s.now.song.id;
+          const isCurSong = activeStage && s.now && song.id === s.now.song.id;
           const li = document.createElement('li');
           const inf = document.createElement('div'); inf.style.cssText = 'flex:1;min-width:0';
           const tt = document.createElement('div'); tt.style.cssText = 'font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
@@ -1078,6 +1183,8 @@ function renderAdmin() {
           const aa = document.createElement('div'); aa.className = 'muted'; aa.style.fontSize = '13px';
           aa.textContent = [song.artist, t('keyWord') + pitchText(song.semitones)].filter(Boolean).join(' · ');
           inf.append(tt, aa);
+          li.append(inf);
+          if (song.format === 'YOUTUBE') { const yt = document.createElement('span'); yt.className = 'tag yt'; yt.textContent = 'YOUTUBE'; li.append(yt); }
           const su = document.createElement('button'); su.className = 'mini'; su.textContent = '↑';
           su.disabled = j === 0 || (isPlayingSinger && j === 1);
           su.onclick = () => admAct('/api/admin/queue/move_song', { singer_id: sg.id, from: j, to: j - 1 });
@@ -1087,7 +1194,7 @@ function renderAdmin() {
           const sx = document.createElement('button'); sx.className = 'mini x'; sx.textContent = '✕';
           sx.disabled = isCurSong;
           sx.onclick = () => admAct('/api/admin/queue/remove_song', { id: song.id });
-          li.append(inf, su, sd, sx);
+          li.append(su, sd, sx);
           ul.append(li);
         });
       }
@@ -1102,6 +1209,7 @@ function renderAdmin() {
   });
   if (document.activeElement !== $('cfg-countdown')) $('cfg-countdown').value = String(cfg.countdown_sec || 10);
   if (document.activeElement !== $('cfg-limit')) $('cfg-limit').value = String(cfg.songs_per_singer || 5);
+  if (document.activeElement !== $('cfg-yt-mode')) $('cfg-yt-mode').value = String(cfg.youtube_mode ?? 2);
   if (document.activeElement !== $('cfg-ticker-count')) $('cfg-ticker-count').value = String(cfg.ticker_count || 3);
   if (document.activeElement !== $('cfg-ticker-size')) $('cfg-ticker-size').value = cfg.ticker_size || 'medium';
   const colPairs = [
@@ -1152,7 +1260,10 @@ $('adm-pause').onclick = () => admAct('/api/admin/playback', { action: 'pause' }
 $('adm-restart').onclick = () => admAct('/api/admin/playback', { action: 'restart' });
 $('adm-skip').onclick = () => admAct('/api/admin/playback', { action: 'skip' });
 $('adm-applause').onclick = () => admAct('/api/admin/playback', { action: 'applause' }, '👏');
-$('adm-finish').onclick = () => { if (confirm(t('finishAsk'))) admAct('/api/admin/playback', { action: 'finish' }); };
+$('adm-finish').onclick = () => {
+  const ask = adminState && adminState.mode === 'downloading' ? t('cancelDlAsk') : t('finishAsk');
+  if (confirm(ask)) admAct('/api/admin/playback', { action: 'finish' });
+};
 
 function setAdmVol(v) { v = Math.max(0, Math.min(100, v)); admAct('/api/admin/volume', { value: v }); }
 $('adm-vol-down').onclick = () => setAdmVol(((adminState && adminState.volume) || 50) - 5);
@@ -1205,6 +1316,7 @@ document.querySelectorAll('[data-cfg-bool]').forEach((b) => {
 });
 $('cfg-countdown').onchange = (e) => admAct('/api/admin/config', { k: 'countdown_sec', v: e.target.value });
 $('cfg-limit').onchange = (e) => admAct('/api/admin/config', { k: 'songs_per_singer', v: e.target.value });
+$('cfg-yt-mode').onchange = (e) => admAct('/api/admin/config', { k: 'youtube_mode', v: e.target.value });
 $('cfg-ticker-count').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_count', v: e.target.value });
 $('cfg-ticker-size').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_size', v: e.target.value });
 $('cfg-ticker-up-col').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_upcoming_color', v: e.target.value });
@@ -1245,25 +1357,78 @@ $('save-pin').onclick = async () => {
 };
 
 /* Admin: pedir música para convidado */
+function setAdmSearchSrc(src) {
+  if (admSearchSrc === src) return;
+  admSearchSrc = src;
+  clearTimeout(admSearchTimer);
+  if (admSearchAbort) { admSearchAbort.abort(); admSearchAbort = null; }
+  document.querySelectorAll('[data-adm-src]').forEach((b) => b.classList.toggle('on', b.dataset.admSrc === src));
+  $('adm-add-q').placeholder = src === 'yt' ? t('searchYtPh') : t('searchPh');
+  $('adm-add-results').innerHTML = '';
+  if (src === 'yt') {
+    $('adm-add-msg').textContent = $('adm-add-q').value.trim() ? '' : t('ytHint');
+    if ($('adm-add-q').value.trim()) admSearch();
+  } else {
+    admSearch();
+  }
+}
+document.querySelectorAll('[data-adm-src]').forEach((b) => { b.onclick = () => setAdmSearchSrc(b.dataset.admSrc); });
 $('adm-add-open').onclick = () => {
   $('adm-sheet').classList.remove('hidden');
   $('adm-add-q').value = '';
-  admSearch();
+  if (admSearchSrc === 'yt') { $('adm-add-results').innerHTML = ''; $('adm-add-msg').textContent = t('ytHint'); }
+  else admSearch();
   setTimeout(() => $('adm-add-name').focus(), 50);
 };
 $('adm-sheet-close').onclick = () => $('adm-sheet').classList.add('hidden');
 $('adm-sheet').onclick = (e) => { if (e.target === $('adm-sheet')) $('adm-sheet').classList.add('hidden'); };
-$('adm-add-q').addEventListener('input', () => { clearTimeout(admSearchTimer); admSearchTimer = setTimeout(admSearch, 250); });
+$('adm-search-form').onsubmit = (e) => { e.preventDefault(); $('adm-add-q').blur(); clearTimeout(admSearchTimer); admSearch(); };
+$('adm-add-q').addEventListener('input', () => {
+  if (admSearchSrc === 'yt') return;
+  clearTimeout(admSearchTimer);
+  admSearchTimer = setTimeout(admSearch, 250);
+});
 
 async function admSearch() {
   if (admSearchAbort) admSearchAbort.abort();
   admSearchAbort = new AbortController();
   const q = $('adm-add-q').value.trim();
+  const list = $('adm-add-results');
+  if (admSearchSrc === 'yt') {
+    if (!q) { list.innerHTML = ''; $('adm-add-msg').textContent = t('ytHint'); return; }
+    $('adm-add-msg').textContent = t('searching');
+    try {
+      const res = await fetch('/api/yt/search?' + new URLSearchParams({ q, pin: adminPin }), { cache: 'no-store', signal: admSearchAbort.signal });
+      const body = await res.json();
+      list.innerHTML = '';
+      if (res.status === 401) { sstore.del('pk_admin_pin'); adminPin = ''; showAdminLogin(); return; }
+      if (!res.ok || body.error) { $('adm-add-msg').textContent = body.error || t('searchFail'); return; }
+      const results = body.results || [];
+      $('adm-add-msg').textContent = results.length ? '' : t('nothing');
+      for (const song of results) {
+        const li = document.createElement('li'); li.className = 'item';
+        const info = document.createElement('div'); info.className = 'info';
+        const tt = document.createElement('div'); tt.className = 't'; tt.textContent = song.title;
+        const aa = document.createElement('div'); aa.className = 'a'; aa.textContent = [song.artist, song.duration].filter(Boolean).join(' · ');
+        info.append(tt, aa);
+        const tag = document.createElement('span'); tag.className = 'tag yt'; tag.textContent = 'YOUTUBE';
+        li.append(info, tag);
+        li.onclick = async () => {
+          const name = $('adm-add-name').value.trim();
+          if (!name) { toast(t('enterName'), true); $('adm-add-name').focus(); return; }
+          await admAct('/api/admin/queue/add', { name, path: song.path }, `${name}: ${song.title}`);
+          $('adm-sheet').classList.add('hidden');
+        };
+        list.append(li);
+      }
+    } catch (e) { if (e.name !== 'AbortError') $('adm-add-msg').textContent = t('searchFail'); }
+    return;
+  }
   $('adm-add-msg').textContent = t('searching');
   try {
     const res = await fetch('/api/search?' + new URLSearchParams({ q, f: 0 }), { cache: 'no-store', signal: admSearchAbort.signal });
     const body = await res.json();
-    const list = $('adm-add-results'); list.innerHTML = '';
+    list.innerHTML = '';
     $('adm-add-msg').textContent = body.results.length ? '' : t('nothing');
     for (const song of body.results) {
       const li = document.createElement('li'); li.className = 'item';
@@ -1271,7 +1436,7 @@ async function admSearch() {
       const tt = document.createElement('div'); tt.className = 't'; tt.textContent = song.title;
       const aa = document.createElement('div'); aa.className = 'a'; aa.textContent = [song.artist, song.code].filter(Boolean).join(' · ');
       info.append(tt, aa);
-      const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = song.format;
+      const tag = document.createElement('span'); tag.className = 'tag' + (song.format === 'YOUTUBE' ? ' yt' : ''); tag.textContent = song.format;
       li.append(info, tag);
       li.onclick = async () => {
         const name = $('adm-add-name').value.trim();
@@ -1302,14 +1467,15 @@ async function poll() {
       $('admin-offline').classList.add('hidden');
       if (!chosenLang && adminState.lang && adminState.lang !== lang) { lang = adminState.lang; applyLang(); }
       else renderAdmin();
-      nextMs = adminState.mode === 'countdown' ? 1000 : 1200;
+      nextMs = adminState.mode === 'downloading' ? 800 : adminState.mode === 'countdown' ? 1000 : 1200;
     } else {
       const res = await fetch('/api/state', { cache: 'no-store' });
       state = await res.json();
       $('offline').classList.add('hidden');
       if (!chosenLang && state.lang && state.lang !== lang) { lang = state.lang; applyLang(); }
       else render();
-      if (state.mode === 'countdown' || state.ending_soon || (state.now && state.now.c === myTag)) nextMs = 1000;
+      if (state.mode === 'downloading') nextMs = 800;
+      else if (state.mode === 'countdown' || state.ending_soon || (state.now && state.now.c === myTag)) nextMs = 1000;
     }
   } catch (e) {
     if (adminMode) $('admin-offline').classList.remove('hidden');
