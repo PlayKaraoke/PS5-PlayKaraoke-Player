@@ -1,25 +1,20 @@
-/* PlayKaraoke PS5 — app (roda como BigApp, aberto pelo launcher).
+/* PlayKaraoke PS5 — app (roda como BigApp nativo ou pelo launcher).
  *
- * Máquina de estados das telas da TV (PLANO.md, seção 6):
- *   OCIOSO    logo, fila e "a seguir"   ✕ começar, △ buscar, ▢ pastas, ○ sair
- *   BUSCA     teclado do PS5 + resultados ✕ adicionar/tirar da fila,
- *                                        ▢ iniciar show, △ nova busca,
- *                                        R1 formato, ○ voltar
- *   PASTAS    pastas do HD               ✕ abrir/adicionar/tirar,
- *                                        ▢ iniciar show, ○ voltar
- *   CONTAGEM  próximo cantor e contagem  ✕ começar já, ○ pular a vez,
- *                                        △ buscar
- *   TOCANDO   karaokê em tela cheia      (ver playback.h)
- *   FILA      rotação e músicas          △ remover, ○ fechar
- * OPTIONS abre a FILA em qualquer tela, inclusive com música tocando.
- * As músicas escolhidas pelo DualSense entram na rotação como o cantor "PS5";
- * os celulares pedem pelo servidor (server.h), na porta SERVER_PORT, pelo
- * endereço do QR code. Depois que o show começa, um pedido com a fila parada
- * já inicia a contagem.
- *
- * O printf vai para /data/playkaraoke/logs/app.log (o launcher redireciona). */
+ * Máquina de estados das telas da TV:
+ *   OCIOSO      logo, fila e QR(s)        ✕ começar, △ buscar, ▢ pastas, PAD config, ○ sair
+ *   BUSCA       teclado PS5 + resultados  ✕ adicionar/tirar, ▢ iniciar, △ nova busca, R1 formato, ○ voltar
+ *   PASTAS      pastas do HD              ✕ abrir/adicionar/tirar, ▢ iniciar, ○ voltar
+ *   CONFIG      configurações do app      ↑/↓/←/→/✕ alterar, ○ voltar
+ *   SELETOR     escolher pasta raiz USB   ✕ abrir, ▢ usar esta pasta, △ todos os HDs, ○ voltar
+ *   CONTAGEM    próximo cantor e contagem ✕ começar já, ○ pular a vez, △ buscar
+ *   TOCANDO     karaokê em tela cheia     (ver playback.h)
+ *   FILA        rotação e músicas         △ remover, ○ fechar
+ * OPTIONS abre a FILA em qualquer tela, inclusive com música tocando. */
 
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,28 +29,33 @@
 #include <SDL_image.h>
 
 #include "assets.h"
-#include "i18n.h"
 #include "browser.h"
+#include "config.h"
+#include "i18n.h"
+#include "jbuf.h"
 #include "library.h"
 #include "osd.h"
 #include "playback.h"
 #include "queue.h"
 #include "queue_view.h"
 #include "server.h"
+#include "settings_view.h"
 #include "ui.h"
 #include "../../vendor/qrcodegen/qrcodegen.h"
 
-#define CACHE_DIR "/data/playkaraoke/cache"
-#define SONGS_DIR "/data/playkaraoke/songs"
-#define INDEX_FILE "/data/playkaraoke/index.txt"
-#define VOLUME_DEFAULT 50 /* toda vez que o app abre */
-#define COUNTDOWN_SEC 10 /* mesmo padrão do web player */
+#define DATA_DIR "/data/playkaraoke"
+#define LOG_DIR DATA_DIR "/logs"
+#define CACHE_DIR DATA_DIR "/cache"
+#define SONGS_DIR DATA_DIR "/songs"
+#define INDEX_FILE DATA_DIR "/index.txt"
+#define VOLUME_DEFAULT 50
 #define TOAST_MS 3000
 #define SERVER_PORT 8000
 #define STATE_MAX (1024 * 1024)
-#define SCREENSHOT_FILE "/data/playkaraoke/cache/screen.png"
+#define SCREENSHOT_FILE CACHE_DIR "/screen.png"
+#define TICKER_H 48
 
-#define NAV_DELAY_MS 350 /* segurar ↑/↓ repete depois disso */
+#define NAV_DELAY_MS 350
 #define NAV_REPEAT_MS 80
 #define STICK_ON 16000
 #define STICK_OFF 12000
@@ -67,58 +67,88 @@
 #define SEARCH_ROWS ((UI_H - SEARCH_LIST_Y - 150) / ROW_H)
 
 typedef enum {
-  ST_IDLE, ST_SEARCH, ST_BROWSER, ST_COUNTDOWN, ST_PLAYING, ST_QUEUE, ST_CONFIRM_EXIT, ST_EXIT
+  ST_IDLE,
+  ST_SEARCH,
+  ST_BROWSER,
+  ST_SETTINGS,
+  ST_PICK_DIR,
+  ST_COUNTDOWN,
+  ST_PLAYING,
+  ST_QUEUE,
+  ST_CONFIRM_EXIT,
+  ST_EXIT
 } state_t;
 
 typedef enum {
   ACT_NONE, ACT_UP, ACT_DOWN, ACT_LEFT, ACT_RIGHT,
-  ACT_CROSS, ACT_CIRCLE, ACT_TRIANGLE, ACT_SQUARE, ACT_OPTIONS, ACT_L1, ACT_R1, ACT_QUIT,
-  ACT_TEXT_ENTER, /* teclado do PS5 confirmado */
+  ACT_CROSS, ACT_CIRCLE, ACT_TRIANGLE, ACT_SQUARE, ACT_OPTIONS, ACT_TOUCH, ACT_L1, ACT_R1, ACT_QUIT,
+  ACT_TEXT_ENTER,
 } action_t;
 
 typedef struct app {
   SDL_Window *win;
   ui_t ui;
   osd_t osd;
+  config_t cfg;
   queue_t queue;
   queue_view_t queue_view;
+  settings_view_t settings_view;
   browser_t browser;
   library_t library;
   state_t state;
-  state_t back_state;  /* para onde ○ volta da busca/pastas */
-  state_t queue_back;  /* para onde a FILA volta */
+  state_t back_state;
+  state_t queue_back;
   int volume;
-  int playing_id;      /* música tocando agora (0 = nenhuma) */
+  int playing_id;
   int playing_semitones;
-  int show_on;         /* o dono já iniciou o show nesta sessão */
+  int playing_paused;
+  int ending_soon;
+  int show_on;
 
-  /* celulares */
+  /* celulares e admin */
   server_t *server;
   Uint32 wake_event;
-  char url[64];        /* http://IP:porta (QR code) */
+  char ip[32];
+  char url[64];
+  char admin_url[80];
   uint8_t qr[qrcodegen_BUFFER_LEN_MAX];
   int qr_ok;
+  uint8_t wifi_qr[qrcodegen_BUFFER_LEN_MAX];
+  int wifi_qr_ok;
+  Uint32 last_ip_check;
   char *state_json;
-  char state_key[96];  /* o que o último retrato publicado refletia */
+  char *admin_json;
+  char state_key[128];
+  char admin_key[256];
+
+  /* overlays pré-renderizados em cache (zero alocação por quadro de vídeo) */
+  SDL_Surface *qr_surf;
+  char qr_cache_key[96];
+  SDL_Surface *ticker_surf;
+  char ticker_cache_key[320];
+  int ticker_visible;
+  SDL_Surface *prepare_surf;
+  char prepare_cache_key[128];
+  int prepare_visible;
+  int overlay_dirty;
 
   char toast[256];
   Uint32 toast_until;
   Uint32 countdown_end;
-  Uint32 countdown_left; /* ms que faltavam ao abrir a FILA na contagem */
+  Uint32 countdown_left;
 
   /* busca */
   char query[256];
   library_filter_t filter;
   char (*results)[1024];
   int result_count, result_total, result_sel, result_scroll;
-  int result_library_count; /* tamanho da biblioteca na última busca */
+  int result_library_count;
 
-  /* teclado do PS5 (IME): o texto chega em SDL_TEXTINPUT e o OK em Return;
-   * cancelar não gera evento, só fecha o teclado */
-  int ime_active, ime_seen;
+  /* teclado do PS5 (IME) */
+  int ime_active, ime_seen, ime_for_pin;
   char ime_text[256];
 
-  /* ↑/↓ com repetição (seta ou analógico esquerdo) */
+  /* ↑/↓ com repetição */
   int dpad_dir, stick_dir;
   Uint32 nav_next;
 } app_t;
@@ -134,7 +164,6 @@ static action_t nav_start(app_t *a, int dir) {
 
 static int nav_held(const app_t *a) { return a->dpad_dir ? a->dpad_dir : a->stick_dir; }
 
-/* Traduz um evento do SDL numa ação (ou ACT_NONE). */
 static action_t translate_event(app_t *a, const SDL_Event *e) {
   switch (e->type) {
     case SDL_QUIT:
@@ -151,7 +180,7 @@ static action_t translate_event(app_t *a, const SDL_Event *e) {
         return ACT_TEXT_ENTER;
       break;
     case SDL_CONTROLLERBUTTONDOWN:
-      if (a->ime_active) break; /* o teclado do PS5 está na frente */
+      if (a->ime_active) break;
       switch (e->cbutton.button) {
         case SDL_CONTROLLER_BUTTON_A: return ACT_CROSS;
         case SDL_CONTROLLER_BUTTON_B: return ACT_CIRCLE;
@@ -159,8 +188,10 @@ static action_t translate_event(app_t *a, const SDL_Event *e) {
         case SDL_CONTROLLER_BUTTON_X: return ACT_SQUARE;
         case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return ACT_L1;
         case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return ACT_R1;
-        /* No SDL do PS5, Options chega como BACK (o touchpad é START). */
+        /* No SDL do PS5, Options chega como BACK e touchpad como START. */
         case SDL_CONTROLLER_BUTTON_BACK: return ACT_OPTIONS;
+        case SDL_CONTROLLER_BUTTON_START:
+        case SDL_CONTROLLER_BUTTON_TOUCHPAD: return ACT_TOUCH;
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return ACT_LEFT;
         case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return ACT_RIGHT;
         case SDL_CONTROLLER_BUTTON_DPAD_UP: a->dpad_dir = -1; return nav_start(a, -1);
@@ -186,7 +217,6 @@ static action_t translate_event(app_t *a, const SDL_Event *e) {
   return ACT_NONE;
 }
 
-/* Espera até `timeout_ms` por uma ação do controle. */
 static action_t poll_action(app_t *a, int timeout_ms) {
   Uint32 now = SDL_GetTicks();
   if (nav_held(a)) {
@@ -207,8 +237,6 @@ static action_t poll_action(app_t *a, int timeout_ms) {
   return ACT_NONE;
 }
 
-/* Entrada da tela TOCANDO fica com o playback: zera o estado de navegação
- * para não "vazar" uma seta segurada para a tela seguinte. */
 static void reset_nav(app_t *a) {
   a->dpad_dir = a->stick_dir = 0;
 }
@@ -224,6 +252,21 @@ static int toast_visible(const app_t *a) {
   return a->toast[0] && (Sint32)(a->toast_until - SDL_GetTicks()) > 0;
 }
 
+static void save_config(app_t *a) {
+  config_clamp(&a->cfg);
+  g_lang = a->cfg.lang;
+  config_save_file(&a->cfg, CONFIG_FILE);
+  if (a->server) server_set_admin_pin(a->server, a->cfg.admin_pin);
+  a->state_key[0] = '\0';
+  a->admin_key[0] = '\0';
+}
+
+static void on_lang_saved(void *ctx) {
+  app_t *a = ctx;
+  a->cfg.lang = g_lang;
+  save_config(a);
+}
+
 static int in_queue(const app_t *a, const char *path) {
   return queue_find(&a->queue, QUEUE_HOST_NAME, path) >= 0;
 }
@@ -235,8 +278,6 @@ static void song_display_for_path(const char *path, char *out, size_t size) {
   songinfo_display(&info, out, size);
 }
 
-/* ✕ numa música: entra na fila (cantor "PS5"); se já estava, sai. `info`
- * vem pronto nos vídeos do YouTube (NULL = lê do nome do arquivo). */
 static void toggle_in_queue(app_t *a, const char *path, const songinfo_t *info) {
   char line[512], msg[600];
   if (info) songinfo_display(info, line, sizeof line);
@@ -249,6 +290,7 @@ static void toggle_in_queue(app_t *a, const char *path, const songinfo_t *info) 
   }
   queue_result_t r = queue_add_full(&a->queue, QUEUE_HOST_NAME, "", path, info);
   if (r == QUEUE_OK) snprintf(msg, sizeof msg, TR("In queue: %s", "Na fila: %s"), line);
+  else if (r == QUEUE_ERR_DUPLICATE) snprintf(msg, sizeof msg, TR("Already in queue: %s", "Já está na fila: %s"), line);
   else snprintf(msg, sizeof msg, "%s", r == QUEUE_ERR_SINGER_FULL ? TR("The PS5 queue is full.", "A fila do PS5 está cheia.") : TR("Couldn't add to the queue.", "Não consegui adicionar à fila."));
   show_toast(a, msg);
 }
@@ -259,19 +301,17 @@ static void song_line(const qsong_t *song, char *out, size_t size) {
 
 static void start_countdown(app_t *a) {
   a->state = ST_COUNTDOWN;
-  a->countdown_end = SDL_GetTicks() + COUNTDOWN_SEC * 1000;
+  a->countdown_end = SDL_GetTicks() + (Uint32)a->cfg.countdown_sec * 1000u;
   a->show_on = 1;
 }
 
-/* ▢ Iniciar show (busca e pastas). */
 static void start_show(app_t *a) {
   if (queue_current(&a->queue, NULL)) start_countdown(a);
   else show_toast(a, TR("The queue is empty: add songs first.", "A fila está vazia: adicione músicas primeiro."));
 }
 
-/* Depois de uma música (ou de pular uma vez): próxima ou tela ociosa. */
 static void after_turn(app_t *a) {
-  if (queue_current(&a->queue, NULL)) start_countdown(a);
+  if (queue_current(&a->queue, NULL) && a->cfg.autoplay) start_countdown(a);
   else a->state = ST_IDLE;
 }
 
@@ -288,7 +328,7 @@ static void open_queue(app_t *a) {
 static void close_queue(app_t *a) {
   a->state = a->queue_back;
   if (a->state == ST_COUNTDOWN) {
-    if (!queue_current(&a->queue, NULL)) a->state = ST_IDLE; /* tiraram tudo */
+    if (!queue_current(&a->queue, NULL)) a->state = ST_IDLE;
     else a->countdown_end = SDL_GetTicks() + a->countdown_left;
   }
 }
@@ -307,7 +347,19 @@ static qv_action_t to_queue_action(action_t act) {
   }
 }
 
-/* A FILA por cima da música (playback_overlay_t). */
+static sv_action_t to_settings_action(action_t act) {
+  switch (act) {
+    case ACT_UP: return SV_UP;
+    case ACT_DOWN: return SV_DOWN;
+    case ACT_LEFT: return SV_LEFT;
+    case ACT_RIGHT: return SV_RIGHT;
+    case ACT_CROSS: return SV_CROSS;
+    case ACT_CIRCLE:
+    case ACT_TOUCH: return SV_CIRCLE;
+    default: return SV_NONE;
+  }
+}
+
 static void overlay_open(void *ctx) {
   app_t *a = ctx;
   reset_nav(a);
@@ -329,23 +381,167 @@ static int overlay_animating(void *ctx) {
   return queue_view_has_toast(&((app_t *)ctx)->queue_view);
 }
 
-/* ---------- Celulares (servidor) ---------- */
+/* ---------- Rede offline e QR codes ---------- */
 
-/* IP do PS5 na rede local (sem mandar nada: só pergunta a rota). */
-static void local_ip(char *out, size_t size) {
-  snprintf(out, size, "0.0.0.0");
+static int is_private_ipv4(uint32_t ip_be) {
+  uint32_t ip = ntohl(ip_be);
+  return (ip >> 24) == 10 || (ip & 0xFFF00000u) == 0xAC100000u || (ip & 0xFFFF0000u) == 0xC0A80000u;
+}
+
+static int probe_udp_ip(const char *target, char *out, size_t size) {
   int fd = socket(AF_INET, SOCK_DGRAM, 0);
-  if (fd < 0) return;
-  struct sockaddr_in to = {0};
+  if (fd < 0) return 0;
+  struct sockaddr_in to = {0}, me = {0};
   to.sin_family = AF_INET;
   to.sin_port = htons(80);
-  inet_pton(AF_INET, "1.1.1.1", &to.sin_addr);
-  struct sockaddr_in me = {0};
+  inet_pton(AF_INET, target, &to.sin_addr);
   socklen_t len = sizeof me;
-  if (connect(fd, (struct sockaddr *)&to, sizeof to) == 0 && getsockname(fd, (struct sockaddr *)&me, &len) == 0)
-    inet_ntop(AF_INET, &me.sin_addr, out, (socklen_t)size);
+  int ok = 0;
+  if (connect(fd, (struct sockaddr *)&to, sizeof to) == 0 && getsockname(fd, (struct sockaddr *)&me, &len) == 0) {
+    uint32_t ip = ntohl(me.sin_addr.s_addr);
+    if (ip != 0 && (ip >> 24) != 127 && (ip & 0xFFFF0000u) != 0xA9FE0000u) {
+      inet_ntop(AF_INET, &me.sin_addr, out, (socklen_t)size);
+      ok = 1;
+    }
+  }
   close(fd);
+  return ok;
 }
+
+/* Descobre o IP local do PS5 mesmo em roteador offline sem internet. */
+static void local_ip(char *out, size_t size) {
+  snprintf(out, size, "0.0.0.0");
+
+  struct ifaddrs *ifa = NULL;
+  if (getifaddrs(&ifa) == 0 && ifa) {
+    char fallback[32] = "";
+    for (struct ifaddrs *p = ifa; p; p = p->ifa_next) {
+      if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET) continue;
+      if (!(p->ifa_flags & IFF_UP) || (p->ifa_flags & IFF_LOOPBACK)) continue;
+      struct sockaddr_in *sa = (struct sockaddr_in *)p->ifa_addr;
+      uint32_t ip = ntohl(sa->sin_addr.s_addr);
+      if (ip == 0 || (ip >> 24) == 127 || (ip & 0xFFFF0000u) == 0xA9FE0000u) continue;
+      char cand[32];
+      if (!inet_ntop(AF_INET, &sa->sin_addr, cand, sizeof cand)) continue;
+      if (is_private_ipv4(sa->sin_addr.s_addr)) {
+        snprintf(out, size, "%s", cand);
+        freeifaddrs(ifa);
+        return;
+      }
+      if (!fallback[0]) snprintf(fallback, sizeof fallback, "%s", cand);
+    }
+    freeifaddrs(ifa);
+    if (fallback[0]) {
+      snprintf(out, size, "%s", fallback);
+      return;
+    }
+  }
+
+  if (probe_udp_ip("192.168.1.1", out, size)) return;
+  if (probe_udp_ip("10.0.0.1", out, size)) return;
+  (void)probe_udp_ip("1.1.1.1", out, size);
+}
+
+static void refresh_wifi_qr(app_t *a) {
+  a->wifi_qr_ok = 0;
+  if (!a->cfg.wifi_qr_enabled || !a->cfg.wifi_ssid[0]) return;
+  char payload[256];
+  config_wifi_qr_payload(a->cfg.wifi_ssid, a->cfg.wifi_pass, payload, sizeof payload);
+  uint8_t tmp[qrcodegen_BUFFER_LEN_MAX];
+  a->wifi_qr_ok = qrcodegen_encodeText(payload, tmp, a->wifi_qr, qrcodegen_Ecc_MEDIUM,
+                                       qrcodegen_VERSION_MIN, qrcodegen_VERSION_MAX,
+                                       qrcodegen_Mask_AUTO, true);
+}
+
+static int refresh_network(app_t *a) {
+  char ip[32];
+  local_ip(ip, sizeof ip);
+  if (strcmp(ip, a->ip) == 0 && a->url[0]) return 0;
+  snprintf(a->ip, sizeof a->ip, "%s", ip);
+  snprintf(a->url, sizeof a->url, "http://%s:%d", ip, SERVER_PORT);
+  snprintf(a->admin_url, sizeof a->admin_url, "http://%s:%d/admin", ip, SERVER_PORT);
+  uint8_t qr_temp[qrcodegen_BUFFER_LEN_MAX];
+  a->qr_ok = qrcodegen_encodeText(a->url, qr_temp, a->qr, qrcodegen_Ecc_MEDIUM,
+                                  qrcodegen_VERSION_MIN, qrcodegen_VERSION_MAX,
+                                  qrcodegen_Mask_AUTO, true);
+  a->qr_cache_key[0] = '\0';
+  a->state_key[0] = '\0';
+  a->admin_key[0] = '\0';
+  return 1;
+}
+
+/* ---------- Biblioteca e busca ---------- */
+
+static void start_library_scan(app_t *a) {
+  const char *paths[16];
+  int n = 0;
+  char resolved[512] = "";
+  if (a->cfg.scan_root[0]) {
+    if (config_resolve_usb_path(a->cfg.scan_root, "/mnt/usb", resolved, sizeof resolved)) {
+      paths[n++] = resolved;
+    } else {
+      show_toast(a, TR("Saved music folder not found: scanning all drives.",
+                       "Pasta salva não encontrada: buscando em todos os HDs."));
+    }
+  }
+  browser_t roots;
+  browser_init(&roots);
+  if (n == 0) {
+    browser_open_root(&roots);
+    for (int i = 0; i < roots.count && n < 16; i++) paths[n++] = roots.entries[i].path;
+  }
+  if (library_scan_async(&a->library, paths, n, INDEX_FILE) == 0)
+    printf("[app] atualizando a biblioteca (%d pasta(s))\n", n);
+  browser_free(&roots);
+}
+
+static void run_search(app_t *a) {
+  a->result_count = a->result_total = 0;
+  a->result_count = library_search(&a->library, a->query, a->filter, a->results, LIBRARY_MAX_RESULTS,
+                                   &a->result_total);
+  a->result_sel = a->result_scroll = 0;
+  a->result_library_count = library_count(&a->library);
+  printf("[app] busca \"%s\" (filtro %d): %d de %d\n", a->query, a->filter, a->result_count, a->result_total);
+}
+
+static void open_keyboard(app_t *a) {
+  a->ime_active = 1;
+  a->ime_seen = 0;
+  a->ime_text[0] = '\0';
+  SDL_StartTextInput();
+}
+
+static void close_keyboard(app_t *a) {
+  a->ime_active = 0;
+  a->ime_for_pin = 0;
+  SDL_StopTextInput();
+}
+
+static void open_search(app_t *a) {
+  if (a->state != ST_SEARCH && a->state != ST_BROWSER) a->back_state = a->state == ST_COUNTDOWN ? ST_IDLE : a->state;
+  a->state = ST_SEARCH;
+  run_search(a);
+}
+
+static void open_browser(app_t *a) {
+  if (a->state != ST_SEARCH && a->state != ST_BROWSER) a->back_state = a->state == ST_COUNTDOWN ? ST_IDLE : a->state;
+  a->browser.dirs_only = 0;
+  if (browser_is_root(&a->browser)) browser_open_root(&a->browser);
+  a->state = ST_BROWSER;
+}
+
+static void open_settings(app_t *a) {
+  settings_view_open(&a->settings_view);
+  a->state = ST_SETTINGS;
+}
+
+static void open_dir_picker(app_t *a) {
+  a->browser.dirs_only = 1;
+  browser_open_root(&a->browser);
+  a->state = ST_PICK_DIR;
+}
+
+/* ---------- Celulares e Admin (servidor) ---------- */
 
 static void wake_main(void *ctx) {
   app_t *a = ctx;
@@ -368,80 +564,119 @@ static int countdown_secs(const app_t *a) {
   return left <= 0 ? 0 : (left + 999) / 1000;
 }
 
-static void append(char *out, const char *text) {
-  strncat(out, text, STATE_MAX - strlen(out) - 1);
+static void append_song_j(jbuf_t *j, const qsong_t *song, int semitones) {
+  jbuf_printf(j, "{\"id\":%d,\"semitones\":%d,\"artist\":", song->id, semitones);
+  jbuf_str(j, song->info.artist);
+  jbuf_raw(j, ",\"title\":");
+  jbuf_str(j, song->info.title);
+  jbuf_raw(j, ",\"code\":");
+  jbuf_str(j, song->info.code);
+  jbuf_raw(j, "}");
 }
 
-static void append_song(char *out, const qsong_t *song, int semitones) {
-  char buf[64];
-  snprintf(buf, sizeof buf, "{\"id\":%d,\"semitones\":%d,\"artist\":", song->id, semitones);
-  append(out, buf);
-  json_append_string(out, STATE_MAX, song->info.artist);
-  append(out, ",\"title\":");
-  json_append_string(out, STATE_MAX, song->info.title);
-  append(out, ",\"code\":");
-  json_append_string(out, STATE_MAX, song->info.code);
-  append(out, "}");
-}
-
-/* Retrato do estado para os celulares: modo da TV, música tocando e a
- * rotação a partir de quem está na vez (cantores com o hash do celular). */
-static void build_state(app_t *a, char *out) {
+/* Escreve o corpo do estado público dentro de um objeto JSON já aberto (`{...`). */
+static void build_state_fields(app_t *a, jbuf_t *j) {
   const char *mode = is_mode_playing(a) ? "playing" : is_mode_countdown(a) ? "countdown" : "idle";
-  snprintf(out, STATE_MAX, "{\"v\":%u,\"lang\":\"%s\",\"mode\":\"%s\",\"countdown\":%d,\"url\":",
-           a->queue.version, i18n_code(), mode, countdown_secs(a));
-  json_append_string(out, STATE_MAX, a->url);
+  jbuf_printf(j,
+              "\"v\":%u,\"lang\":\"%s\",\"mode\":\"%s\",\"countdown\":%d,\"countdown_total\":%d,"
+              "\"paused\":%s,\"volume\":%d,\"autoplay\":%s,\"ending_soon\":%s,\"max_songs\":%d,\"url\":",
+              a->queue.version, i18n_code(), mode, countdown_secs(a), a->cfg.countdown_sec,
+              a->playing_paused ? "true" : "false", a->volume, a->cfg.autoplay ? "true" : "false",
+              a->ending_soon ? "true" : "false", a->cfg.songs_per_singer);
+  jbuf_str(j, a->url);
 
-  singer_t *who;
-  qsong_t *now = queue_current(&a->queue, &who);
-  append(out, ",\"now\":");
-  if (is_mode_playing(a) && now && now->id == a->playing_id) {
+  singer_t *who = NULL;
+  qsong_t *now = NULL;
+  int sidx = -1, qidx = -1;
+  if (is_mode_playing(a)) {
+    now = queue_find_song(&a->queue, a->playing_id, &sidx, &qidx);
+    if (now && sidx >= 0) who = &a->queue.singers[sidx];
+  }
+  jbuf_raw(j, ",\"now\":");
+  if (now && who) {
     char tag[9];
     server_client_tag(who->client, tag);
-    append(out, "{\"singer\":");
-    json_append_string(out, STATE_MAX, who->name);
-    append(out, ",\"c\":\"");
-    append(out, who->client[0] ? tag : "");
-    append(out, "\",\"song\":");
-    append_song(out, now, a->playing_semitones);
-    append(out, "}");
+    jbuf_printf(j, "{\"singer_id\":%d,\"singer\":", who->id);
+    jbuf_str(j, who->name);
+    jbuf_printf(j, ",\"c\":\"%s\",\"song\":", who->client[0] ? tag : "");
+    append_song_j(j, now, a->playing_semitones);
+    jbuf_raw(j, "}");
   } else {
-    append(out, "null");
+    jbuf_raw(j, "null");
   }
 
-  append(out, ",\"rotation\":[");
-  int start = a->queue.current < 0 ? 0 : a->queue.current;
+  jbuf_raw(j, ",\"rotation\":[");
+  int start = (a->queue.current >= 0 && a->queue.current < a->queue.count) ? a->queue.current : 0;
   for (int k = 0; k < a->queue.count; k++) {
     const singer_t *s = &a->queue.singers[(start + k) % a->queue.count];
     char tag[9];
     server_client_tag(s->client, tag);
-    append(out, k ? ",{\"name\":" : "{\"name\":");
-    json_append_string(out, STATE_MAX, s->name);
-    append(out, ",\"c\":\"");
-    append(out, s->client[0] ? tag : "");
-    append(out, "\",\"songs\":[");
-    for (int j = 0; j < s->count; j++) {
-      if (j) append(out, ",");
-      append_song(out, &s->songs[j], s->songs[j].semitones);
+    jbuf_printf(j, "%s{\"id\":%d,\"name\":", k ? "," : "", s->id);
+    jbuf_str(j, s->name);
+    jbuf_printf(j, ",\"c\":\"%s\",\"away\":%s,\"songs\":[", s->client[0] ? tag : "", s->away ? "true" : "false");
+    for (int i = 0; i < s->count; i++) {
+      if (i) jbuf_raw(j, ",");
+      int st = (s->songs[i].id == a->playing_id) ? a->playing_semitones : s->songs[i].semitones;
+      append_song_j(j, &s->songs[i], st);
     }
-    append(out, "]}");
+    jbuf_raw(j, "]}");
   }
-  append(out, "]}");
+  jbuf_raw(j, "]");
 }
 
-/* Publica o retrato só quando algo que ele mostra mudou. */
 static void publish_state(app_t *a) {
   if (!a->server) return;
-  char key[96];
-  snprintf(key, sizeof key, "%u|%d|%d|%d|%d|%d|%d", a->queue.version, is_mode_playing(a), is_mode_countdown(a),
-           a->playing_id, a->playing_semitones, countdown_secs(a), (int)g_lang);
-  if (strcmp(key, a->state_key) == 0) return;
-  snprintf(a->state_key, sizeof a->state_key, "%s", key);
-  build_state(a, a->state_json);
-  server_set_state(a->server, a->state_json);
+  char key[128];
+  snprintf(key, sizeof key, "%u|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d",
+           a->queue.version, is_mode_playing(a), is_mode_countdown(a), a->playing_id,
+           a->playing_semitones, a->playing_paused, a->volume, a->ending_soon,
+           countdown_secs(a), a->cfg.autoplay, a->cfg.countdown_sec, a->cfg.songs_per_singer, (int)g_lang);
+  if (strcmp(key, a->state_key) != 0) {
+    snprintf(a->state_key, sizeof a->state_key, "%s", key);
+    jbuf_t j;
+    jbuf_init(&j, a->state_json, STATE_MAX);
+    jbuf_raw(&j, "{");
+    build_state_fields(a, &j);
+    jbuf_raw(&j, "}");
+    server_set_state(a->server, a->state_json);
+  }
+
+  char akey[256];
+  snprintf(akey, sizeof akey, "%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%s",
+           key, a->library.scanning, library_count(&a->library), a->cfg.ticker_enabled,
+           a->cfg.ticker_count, a->cfg.upcoming_notice, a->cfg.show_qr_playing, a->cfg.av_offset_ms,
+           a->cfg.wifi_qr_enabled, a->cfg.applause_enabled, a->cfg.ambient_enabled, a->cfg.ambient_volume,
+           a->cfg.ticker_msg, a->cfg.wifi_ssid, a->cfg.wifi_pass);
+  if (strcmp(akey, a->admin_key) != 0) {
+    snprintf(a->admin_key, sizeof a->admin_key, "%s", akey);
+    jbuf_t j;
+    jbuf_init(&j, a->admin_json, STATE_MAX);
+    jbuf_raw(&j, "{");
+    build_state_fields(a, &j);
+    jbuf_printf(&j,
+                ",\"scanning\":%s,\"library_count\":%d,\"config\":{"
+                "\"autoplay\":%s,\"countdown_sec\":%d,\"songs_per_singer\":%d,"
+                "\"ticker_enabled\":%s,\"ticker_count\":%d,\"ticker_msg\":",
+                a->library.scanning ? "true" : "false", library_count(&a->library),
+                a->cfg.autoplay ? "true" : "false", a->cfg.countdown_sec, a->cfg.songs_per_singer,
+                a->cfg.ticker_enabled ? "true" : "false", a->cfg.ticker_count);
+    jbuf_str(&j, a->cfg.ticker_msg);
+    jbuf_printf(&j,
+                ",\"upcoming_notice\":%s,\"show_qr_playing\":%s,\"av_offset_ms\":%d,"
+                "\"wifi_qr_enabled\":%s,\"wifi_ssid\":",
+                a->cfg.upcoming_notice ? "true" : "false",
+                a->cfg.show_qr_playing ? "true" : "false", a->cfg.av_offset_ms,
+                a->cfg.wifi_qr_enabled ? "true" : "false");
+    jbuf_str(&j, a->cfg.wifi_ssid);
+    jbuf_raw(&j, ",\"wifi_pass\":");
+    jbuf_str(&j, a->cfg.wifi_pass);
+    jbuf_printf(&j, ",\"applause_enabled\":%s,\"ambient_enabled\":%s,\"ambient_volume\":%d}}",
+                a->cfg.applause_enabled ? "true" : "false",
+                a->cfg.ambient_enabled ? "true" : "false", a->cfg.ambient_volume);
+    server_set_admin_state(a->server, a->admin_json);
+  }
 }
 
-/* Só arquivos de karaokê dos HDs, da pasta interna ou da pasta de teste. */
 static int path_allowed(const char *path) {
   size_t len = strlen(path);
   if (strstr(path, "..") || len < 5) return 0;
@@ -451,43 +686,45 @@ static int path_allowed(const char *path) {
          strncmp(path, "/data/playkaraoke/test/", 23) == 0;
 }
 
-static qsong_t *find_song(app_t *a, int id, singer_t **owner) {
-  for (int i = 0; i < a->queue.count; i++)
-    for (int j = 0; j < a->queue.singers[i].count; j++)
-      if (a->queue.singers[i].songs[j].id == id) {
-        *owner = &a->queue.singers[i];
-        return &a->queue.singers[i].songs[j];
-      }
-  return NULL;
-}
-
 static void cmd_reply(server_cmd_t *cmd, int status, const char *error) {
   cmd->status = status;
   if (!error) {
     snprintf(cmd->body, sizeof cmd->body, "{\"ok\":true}");
   } else {
-    snprintf(cmd->body, sizeof cmd->body, "{\"error\":");
-    json_append_string(cmd->body, sizeof cmd->body, error);
-    strncat(cmd->body, "}", sizeof cmd->body - strlen(cmd->body) - 1);
+    jbuf_t j;
+    jbuf_init(&j, cmd->body, sizeof cmd->body);
+    jbuf_raw(&j, "{\"error\":");
+    jbuf_str(&j, error);
+    jbuf_raw(&j, "}");
   }
 }
 
+static void trim_spaces(char *s) {
+  while (s[0] == ' ') memmove(s, s + 1, strlen(s));
+  for (size_t n = strlen(s); n && s[n - 1] == ' ';) s[--n] = '\0';
+}
+
 static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
-  singer_t *owner = NULL;
+  int sidx = -1, qidx = -1;
   switch (cmd->type) {
     case CMD_ADD: {
       char name[64];
       snprintf(name, sizeof name, "%s", cmd->name);
-      while (name[0] == ' ') memmove(name, name + 1, strlen(name));
-      for (size_t n = strlen(name); n && name[n - 1] == ' ';) name[--n] = '\0';
+      trim_spaces(name);
       if (!name[0]) { cmd_reply(cmd, 400, TR("Please enter your name.", "Digite o seu nome.")); break; }
       if (strcasecmp(name, QUEUE_HOST_NAME) == 0) { cmd_reply(cmd, 409, TR("That name is reserved: choose another one.", "Esse nome é reservado: escolha outro.")); break; }
       if (!path_allowed(cmd->path) || access(cmd->path, R_OK) != 0) {
         cmd_reply(cmd, 400, TR("That song is no longer on the drive.", "Essa música não está mais no HD."));
         break;
       }
-      queue_result_t r = queue_add_full(&a->queue, name, cmd->client, cmd->path, NULL);
-      if (r == QUEUE_ERR_SINGER_FULL) { cmd_reply(cmd, 409, TR("You already have 5 songs in the queue.", "Você já tem 5 músicas na fila.")); break; }
+      queue_result_t r = queue_add_opts(&a->queue, name, cmd->client, cmd->path, NULL, a->cfg.songs_per_singer, 0);
+      if (r == QUEUE_ERR_DUPLICATE) { cmd_reply(cmd, 409, TR("You already requested that song.", "Você já pediu essa música.")); break; }
+      if (r == QUEUE_ERR_SINGER_FULL) {
+        char emsg[96];
+        snprintf(emsg, sizeof emsg, TR("You already have %d song(s) in the queue.", "Você já atingiu o limite de %d música(s) na fila."), a->cfg.songs_per_singer);
+        cmd_reply(cmd, 409, emsg);
+        break;
+      }
       if (r == QUEUE_ERR_NAME_TAKEN) { cmd_reply(cmd, 409, TR("That name is already taken by someone else.", "Esse nome já está sendo usado por outra pessoa.")); break; }
       if (r != QUEUE_OK) { cmd_reply(cmd, 500, TR("Couldn't request the song.", "Não consegui pedir a música.")); break; }
       cmd_reply(cmd, 200, NULL);
@@ -495,8 +732,7 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       song_display_for_path(cmd->path, line, sizeof line);
       snprintf(msg, sizeof msg, TR("%s requested: %s", "%s pediu: %s"), name, line);
       show_toast(a, msg);
-      /* Show em andamento e a TV parada: começa a contagem sozinha. */
-      if (a->show_on && a->state == ST_IDLE && !is_mode_playing(a)) start_countdown(a);
+      if (a->show_on && a->cfg.autoplay && a->state == ST_IDLE && !is_mode_playing(a)) start_countdown(a);
       break;
     }
     case CMD_CANCEL:
@@ -505,8 +741,8 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       cmd_reply(cmd, 200, NULL);
       break;
     case CMD_PITCH: {
-      qsong_t *song = find_song(a, cmd->song_id, &owner);
-      if (!song || strcmp(owner->client, cmd->client) != 0) { cmd_reply(cmd, 403, TR("That song isn't yours.", "Essa música não é sua.")); break; }
+      qsong_t *song = queue_find_song(&a->queue, cmd->song_id, &sidx, &qidx);
+      if (!song || strcmp(a->queue.singers[sidx].client, cmd->client) != 0) { cmd_reply(cmd, 403, TR("That song isn't yours.", "Essa música não é sua.")); break; }
       int st = cmd->semitones < -12 ? -12 : cmd->semitones > 12 ? 12 : cmd->semitones;
       song->semitones = st;
       a->queue.version++;
@@ -517,22 +753,219 @@ static void run_cmd(app_t *a, server_cmd_t *cmd, playback_remote_t *remote) {
       cmd_reply(cmd, 200, NULL);
       break;
     }
-    case CMD_SHOT: /* só existe na versão de desenvolvimento */
+    case CMD_SHOT:
       if (IMG_SavePNG(SDL_GetWindowSurface(a->win), SCREENSHOT_FILE) == 0) cmd_reply(cmd, 200, NULL);
       else cmd_reply(cmd, 500, IMG_GetError());
       break;
     case CMD_FINISH: {
-      qsong_t *song = find_song(a, a->playing_id, &owner);
-      if (!song || strcmp(owner->client, cmd->client) != 0) { cmd_reply(cmd, 403, TR("It's not your turn.", "Não é a sua vez.")); break; }
+      qsong_t *song = queue_find_song(&a->queue, a->playing_id, &sidx, &qidx);
+      if (!song || strcmp(a->queue.singers[sidx].client, cmd->client) != 0) { cmd_reply(cmd, 403, TR("It's not your turn.", "Não é a sua vez.")); break; }
       if (remote) remote->finish = 1;
       cmd_reply(cmd, 200, NULL);
       break;
     }
+
+    /* ---------- Comandos Admin ---------- */
+    case CMD_ADMIN_PLAYBACK:
+      if (strcmp(cmd->arg_str, "start") == 0) {
+        if (is_mode_playing(a)) { cmd_reply(cmd, 409, TR("Already playing.", "Já está tocando.")); break; }
+        if (!queue_current(&a->queue, NULL)) { cmd_reply(cmd, 409, TR("The queue is empty.", "A fila está vazia.")); break; }
+        start_countdown(a);
+        cmd_reply(cmd, 200, NULL);
+      } else if (strcmp(cmd->arg_str, "start_now") == 0) {
+        if (is_mode_playing(a)) { cmd_reply(cmd, 409, TR("Already playing.", "Já está tocando.")); break; }
+        if (!queue_current(&a->queue, NULL)) { cmd_reply(cmd, 409, TR("The queue is empty.", "A fila está vazia.")); break; }
+        a->show_on = 1;
+        a->state = ST_PLAYING;
+        cmd_reply(cmd, 200, NULL);
+      } else if (strcmp(cmd->arg_str, "pause") == 0) {
+        if (!remote) { cmd_reply(cmd, 409, TR("No song is playing.", "Nenhuma música tocando.")); break; }
+        remote->toggle_pause = 1;
+        cmd_reply(cmd, 200, NULL);
+      } else if (strcmp(cmd->arg_str, "restart") == 0) {
+        if (!remote) { cmd_reply(cmd, 409, TR("No song is playing.", "Nenhuma música tocando.")); break; }
+        remote->restart = 1;
+        cmd_reply(cmd, 200, NULL);
+      } else if (strcmp(cmd->arg_str, "skip") == 0) {
+        if (remote) {
+          remote->skip_turn = 1;
+          cmd_reply(cmd, 200, NULL);
+        } else if (queue_current(&a->queue, NULL)) {
+          queue_skip_turn(&a->queue);
+          if (a->state == ST_COUNTDOWN) after_turn(a);
+          cmd_reply(cmd, 200, NULL);
+        } else {
+          cmd_reply(cmd, 409, TR("The queue is empty.", "A fila está vazia."));
+        }
+      } else if (strcmp(cmd->arg_str, "finish") == 0) {
+        if (!remote) { cmd_reply(cmd, 409, TR("No song is playing.", "Nenhuma música tocando.")); break; }
+        remote->finish = 1;
+        cmd_reply(cmd, 200, NULL);
+      } else if (strcmp(cmd->arg_str, "applause") == 0) {
+        cmd_reply(cmd, 200, NULL); /* mixer ligado na Fatia 2 */
+      } else {
+        cmd_reply(cmd, 400, TR("Unknown action.", "Ação desconhecida."));
+      }
+      break;
+
+    case CMD_ADMIN_VOLUME: {
+      int v = cmd->val < 0 ? 0 : cmd->val > 100 ? 100 : cmd->val;
+      a->volume = v;
+      if (remote) { remote->set_volume = 1; remote->volume = v; }
+      cmd_reply(cmd, 200, NULL);
+      break;
+    }
+    case CMD_ADMIN_PITCH: {
+      qsong_t *song = queue_find_song(&a->queue, cmd->song_id ? cmd->song_id : a->playing_id, &sidx, &qidx);
+      if (!song) { cmd_reply(cmd, 404, TR("Song not found.", "Música não encontrada.")); break; }
+      int st = cmd->semitones < -12 ? -12 : cmd->semitones > 12 ? 12 : cmd->semitones;
+      song->semitones = st;
+      a->queue.version++;
+      if (song->id == a->playing_id && remote) {
+        remote->set_pitch = 1;
+        remote->semitones = st;
+      }
+      cmd_reply(cmd, 200, NULL);
+      break;
+    }
+    case CMD_ADMIN_AV_OFFSET: {
+      a->cfg.av_offset_ms = cmd->val;
+      save_config(a);
+      if (remote) {
+        remote->set_av_offset = 1;
+        remote->av_offset_ms = a->cfg.av_offset_ms;
+      }
+      cmd_reply(cmd, 200, NULL);
+      break;
+    }
+    case CMD_ADMIN_MOVE_SINGER: {
+      qsong_t *before = queue_current(&a->queue, NULL);
+      int before_id = before ? before->id : 0;
+      if (queue_move_singer_rot(&a->queue, cmd->from, cmd->to, is_mode_playing(a)) != 0) {
+        cmd_reply(cmd, 409, TR("Can't move the singer who is singing now.", "Não é possível mover quem está cantando agora."));
+        break;
+      }
+      if (a->state == ST_COUNTDOWN) {
+        qsong_t *after = queue_current(&a->queue, NULL);
+        if (!after) a->state = ST_IDLE;
+        else if (after->id != before_id)
+          a->countdown_end = SDL_GetTicks() + (Uint32)a->cfg.countdown_sec * 1000u;
+      }
+      cmd_reply(cmd, 200, NULL);
+      break;
+    }
+    case CMD_ADMIN_MOVE_SONG: {
+      int idx = queue_singer_index_by_id(&a->queue, cmd->singer_id);
+      if (idx < 0) { cmd_reply(cmd, 404, TR("Singer not found.", "Cantor não encontrado.")); break; }
+      singer_t *s = &a->queue.singers[idx];
+      if (is_mode_playing(a) && s->count > 0 && s->songs[0].id == a->playing_id &&
+          (cmd->from == 0 || cmd->to == 0)) {
+        cmd_reply(cmd, 409, TR("Song is playing now: use Finish or Skip on Stage.", "Música tocando agora: use Terminar ou Pular vez no Palco."));
+        break;
+      }
+      queue_move_song(&a->queue, idx, cmd->from, cmd->to);
+      cmd_reply(cmd, 200, NULL);
+      break;
+    }
+    case CMD_ADMIN_REMOVE_SONG: {
+      if (cmd->song_id == a->playing_id) {
+        cmd_reply(cmd, 409, TR("Song is playing now: use Finish or Skip on Stage.", "Música tocando agora: use Terminar ou Pular vez no Palco."));
+        break;
+      }
+      qsong_t *song = queue_find_song(&a->queue, cmd->song_id, &sidx, &qidx);
+      if (!song) { cmd_reply(cmd, 404, TR("Song not found.", "Música não encontrada.")); break; }
+      queue_remove_song(&a->queue, sidx, qidx);
+      if (a->state == ST_COUNTDOWN && !queue_current(&a->queue, NULL)) a->state = ST_IDLE;
+      cmd_reply(cmd, 200, NULL);
+      break;
+    }
+    case CMD_ADMIN_REMOVE_SINGER: {
+      int idx = queue_singer_index_by_id(&a->queue, cmd->singer_id);
+      if (idx < 0) { cmd_reply(cmd, 404, TR("Singer not found.", "Cantor não encontrado.")); break; }
+      if (is_mode_playing(a) && a->queue.singers[idx].count > 0 &&
+          a->queue.singers[idx].songs[0].id == a->playing_id) {
+        cmd_reply(cmd, 409, TR("That singer is singing now: use Finish or Skip on Stage.", "Esse cantor está cantando agora: use Terminar ou Pular vez no Palco."));
+        break;
+      }
+      queue_remove_singer(&a->queue, idx);
+      if (a->state == ST_COUNTDOWN && !queue_current(&a->queue, NULL)) a->state = ST_IDLE;
+      cmd_reply(cmd, 200, NULL);
+      break;
+    }
+    case CMD_ADMIN_AWAY: {
+      qsong_t *before = queue_current(&a->queue, NULL);
+      int before_id = before ? before->id : 0;
+      if (queue_set_away(&a->queue, cmd->singer_id, cmd->val) != 0) {
+        cmd_reply(cmd, 404, TR("Singer not found.", "Cantor não encontrado."));
+        break;
+      }
+      if (a->state == ST_COUNTDOWN) {
+        qsong_t *after = queue_current(&a->queue, NULL);
+        if (!after) a->state = ST_IDLE;
+        else if (after->id != before_id)
+          a->countdown_end = SDL_GetTicks() + (Uint32)a->cfg.countdown_sec * 1000u;
+      }
+      cmd_reply(cmd, 200, NULL);
+      break;
+    }
+    case CMD_ADMIN_ADD: {
+      char name[64];
+      snprintf(name, sizeof name, "%s", cmd->name);
+      trim_spaces(name);
+      if (!name[0]) { cmd_reply(cmd, 400, TR("Please enter a singer name.", "Digite o nome do cantor.")); break; }
+      if (!path_allowed(cmd->path) || access(cmd->path, R_OK) != 0) {
+        cmd_reply(cmd, 400, TR("That song is no longer on the drive.", "Essa música não está mais no HD."));
+        break;
+      }
+      int lim = strcasecmp(name, QUEUE_HOST_NAME) == 0 ? 0 : a->cfg.songs_per_singer;
+      queue_result_t r = queue_add_opts(&a->queue, name, "", cmd->path, NULL, lim, 1);
+      if (r == QUEUE_ERR_DUPLICATE) { cmd_reply(cmd, 409, TR("That singer already has that song.", "Esse cantor já tem essa música na fila.")); break; }
+      if (r == QUEUE_ERR_SINGER_FULL) { cmd_reply(cmd, 409, TR("Singer queue is full.", "A fila desse cantor está cheia.")); break; }
+      if (r != QUEUE_OK) { cmd_reply(cmd, 500, TR("Couldn't add the song.", "Não consegui adicionar a música.")); break; }
+      cmd_reply(cmd, 200, NULL);
+      char line[512], msg[640];
+      song_display_for_path(cmd->path, line, sizeof line);
+      snprintf(msg, sizeof msg, TR("Admin added for %s: %s", "Admin adicionou para %s: %s"), name, line);
+      show_toast(a, msg);
+      if (a->show_on && a->cfg.autoplay && a->state == ST_IDLE && !is_mode_playing(a)) start_countdown(a);
+      break;
+    }
+    case CMD_ADMIN_CONFIG: {
+      const char *k = cmd->arg_str, *v = cmd->cfg_val;
+      if (strcmp(k, "autoplay") == 0) a->cfg.autoplay = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "countdown_sec") == 0) a->cfg.countdown_sec = atoi(v);
+      else if (strcmp(k, "songs_per_singer") == 0) a->cfg.songs_per_singer = atoi(v);
+      else if (strcmp(k, "ticker_enabled") == 0) a->cfg.ticker_enabled = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "ticker_count") == 0) a->cfg.ticker_count = atoi(v);
+      else if (strcmp(k, "ticker_msg") == 0) snprintf(a->cfg.ticker_msg, sizeof a->cfg.ticker_msg, "%s", v);
+      else if (strcmp(k, "upcoming_notice") == 0) a->cfg.upcoming_notice = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "show_qr_playing") == 0) a->cfg.show_qr_playing = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "av_offset_ms") == 0) {
+        a->cfg.av_offset_ms = atoi(v);
+        config_clamp(&a->cfg);
+        if (remote) { remote->set_av_offset = 1; remote->av_offset_ms = a->cfg.av_offset_ms; }
+      } else if (strcmp(k, "wifi_qr_enabled") == 0) a->cfg.wifi_qr_enabled = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "wifi_ssid") == 0) snprintf(a->cfg.wifi_ssid, sizeof a->cfg.wifi_ssid, "%s", v);
+      else if (strcmp(k, "wifi_pass") == 0) snprintf(a->cfg.wifi_pass, sizeof a->cfg.wifi_pass, "%s", v);
+      else if (strcmp(k, "admin_pin") == 0) {
+        if (!config_valid_pin(v)) { cmd_reply(cmd, 400, TR("PIN must be 4 digits.", "O PIN precisa ter 4 números.")); break; }
+        snprintf(a->cfg.admin_pin, sizeof a->cfg.admin_pin, "%s", v);
+      } else if (strcmp(k, "applause_enabled") == 0) a->cfg.applause_enabled = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "ambient_enabled") == 0) a->cfg.ambient_enabled = atoi(v) ? 1 : 0;
+      else if (strcmp(k, "ambient_volume") == 0) a->cfg.ambient_volume = atoi(v);
+      else { cmd_reply(cmd, 400, TR("Unknown setting.", "Configuração desconhecida.")); break; }
+      save_config(a);
+      refresh_wifi_qr(a);
+      cmd_reply(cmd, 200, NULL);
+      break;
+    }
+    case CMD_ADMIN_RESCAN:
+      start_library_scan(a);
+      cmd_reply(cmd, 200, NULL);
+      break;
   }
 }
 
-/* Executa os pedidos dos celulares e publica o estado. `remote` só existe
- * durante a música (tom e terminar ao vivo). */
 static void service_phones(app_t *a, playback_remote_t *remote) {
   if (!a->server) return;
   if (server_pending(a->server)) {
@@ -549,71 +982,175 @@ static void overlay_tick(void *ctx, playback_remote_t *remote) {
   service_phones(ctx, remote);
 }
 
-static void draw_qr(app_t *a, int x, int y, int size);
+/* ---------- Desenho de QR e Overlays em cache ---------- */
 
-/* Durante a música: QR code pequeno e fixo no canto inferior direito (PLK 2027). */
+static void draw_qr_on(ui_t *ui, const uint8_t *qr, int ok, int x, int y, int size) {
+  ui_box(ui, x, y, size, size, size / 16, 0xFFFFFF, 255);
+  if (!ok) return;
+  int n = qrcodegen_getSize(qr);
+  int module = size / (n + 6);
+  if (module < 1) module = 1;
+  int ox = x + (size - module * n) / 2, oy = y + (size - module * n) / 2;
+  for (int r = 0; r < n; r++)
+    for (int c = 0; c < n; c++)
+      if (qrcodegen_getModule(qr, c, r)) ui_rect(ui, ox + c * module, oy + r * module, module, module, 0x000000);
+}
+
+static void draw_qr(app_t *a, int x, int y, int size) {
+  draw_qr_on(&a->ui, a->qr, a->qr_ok, x, y, size);
+}
+
+static SDL_Surface *make_cache_surface(int w, int h, Uint8 alpha_mod) {
+  SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+  if (!s) return NULL;
+  SDL_FillRect(s, NULL, 0);
+  SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_BLEND);
+  SDL_SetSurfaceAlphaMod(s, alpha_mod);
+  return s;
+}
+
+static void sync_playback_caches(app_t *a) {
+  /* 1. QR do canto (196x244) */
+  char qkey[96];
+  snprintf(qkey, sizeof qkey, "%d|%s|%d", a->cfg.show_qr_playing, a->url, (int)g_lang);
+  if (strcmp(qkey, a->qr_cache_key) != 0) {
+    snprintf(a->qr_cache_key, sizeof a->qr_cache_key, "%s", qkey);
+    if (a->qr_surf) { SDL_FreeSurface(a->qr_surf); a->qr_surf = NULL; }
+    if (a->cfg.show_qr_playing) {
+      a->qr_surf = make_cache_surface(196, 244, 236);
+      if (a->qr_surf) {
+        ui_t tmp = a->ui;
+        tmp.screen = a->qr_surf;
+        tmp.ren = SDL_CreateSoftwareRenderer(a->qr_surf);
+        if (tmp.ren) {
+          ui_box(&tmp, 0, 0, 196, 244, 18, UI_POP, 255);
+          roundedRectangleRGBA(tmp.ren, 0, 0, 195, 243, 18,
+                               (UI_BORDER >> 16) & 0xFF, (UI_BORDER >> 8) & 0xFF, UI_BORDER & 0xFF, 255);
+          SDL_RenderFlush(tmp.ren);
+          draw_qr_on(&tmp, a->qr, a->qr_ok, 20, 16, 156);
+          ui_text(&tmp, FONT_TINY, TR("Scan to add", "Leia para pedir"), 98, 180, UI_TEXT, ALIGN_CENTER, 184);
+          ui_text(&tmp, FONT_TINY, TR("songs", "músicas"), 98, 204, UI_ACCENT, ALIGN_CENTER, 184);
+          SDL_DestroyRenderer(tmp.ren);
+        }
+      }
+    }
+    a->overlay_dirty = 1;
+  }
+
+  /* 2. Barra inferior de próximos cantores (1920x48) */
+  singer_t *ns[5];
+  qsong_t *nq[5];
+  int max_n = a->cfg.ticker_count;
+  if (max_n < 2) max_n = 2;
+  if (max_n > 5) max_n = 5;
+  int up_n = queue_upcoming(&a->queue, ns, nq, max_n);
+  int show_ticker = a->cfg.ticker_enabled && (up_n > 0 || a->cfg.ticker_msg[0]);
+
+  char tkey[320];
+  snprintf(tkey, sizeof tkey, "%d|%u|%d|%d|%s", show_ticker, a->queue.version, max_n, (int)g_lang, a->cfg.ticker_msg);
+  if (strcmp(tkey, a->ticker_cache_key) != 0) {
+    snprintf(a->ticker_cache_key, sizeof a->ticker_cache_key, "%s", tkey);
+    a->ticker_visible = show_ticker;
+    if (a->ticker_surf) { SDL_FreeSurface(a->ticker_surf); a->ticker_surf = NULL; }
+    if (show_ticker) {
+      a->ticker_surf = make_cache_surface(UI_W, TICKER_H, 224);
+      if (a->ticker_surf) {
+        ui_t tmp = a->ui;
+        tmp.screen = a->ticker_surf;
+        tmp.ren = SDL_CreateSoftwareRenderer(a->ticker_surf);
+        if (tmp.ren) {
+          ui_rect(&tmp, 0, 0, UI_W, TICKER_H, UI_POP);
+          ui_rect(&tmp, 0, 0, UI_W, 1, UI_BORDER);
+          int left_x = 24;
+          int right_limit = UI_W - 24;
+          if (a->cfg.ticker_msg[0]) {
+            int mw = ui_text(&tmp, FONT_SMALL, a->cfg.ticker_msg, right_limit, 9, UI_TEXT_2, ALIGN_RIGHT, 620);
+            right_limit -= mw + 28;
+          }
+          if (up_n > 0) {
+            left_x += ui_badge(&tmp, left_x, 7, TR("UP NEXT", "PRÓXIMOS"), UI_BRAND, 0xFFFFFF, 0) + 18;
+            char line[512] = "";
+            for (int i = 0; i < up_n; i++) {
+              char part[96];
+              snprintf(part, sizeof part, "%s%d. %s", i ? "   ·   " : "", i + 1, ns[i]->name);
+              strncat(line, part, sizeof line - strlen(line) - 1);
+            }
+            ui_text(&tmp, FONT_SMALL, line, left_x, 9, UI_TEXT, ALIGN_LEFT, right_limit - left_x);
+          }
+          SDL_DestroyRenderer(tmp.ren);
+        }
+      }
+    }
+    osd_set_bottom_inset(&a->osd, a->ticker_visible ? TICKER_H : 0);
+    a->overlay_dirty = 1;
+  }
+
+  /* 3. Aviso "Prepare-se!" nos últimos 25s */
+  int show_prep = a->cfg.upcoming_notice && a->ending_soon && up_n > 0;
+  char pkey[128];
+  snprintf(pkey, sizeof pkey, "%d|%d|%s", show_prep, (int)g_lang, show_prep ? ns[0]->name : "");
+  if (strcmp(pkey, a->prepare_cache_key) != 0) {
+    snprintf(a->prepare_cache_key, sizeof a->prepare_cache_key, "%s", pkey);
+    a->prepare_visible = show_prep;
+    if (a->prepare_surf) { SDL_FreeSurface(a->prepare_surf); a->prepare_surf = NULL; }
+    if (show_prep) {
+      char msg[160];
+      snprintf(msg, sizeof msg, TR("Get ready: %s!", "Prepare-se: %s!"), ns[0]->name);
+      int pw = ui_text_width(&a->ui, FONT_BODY_B, msg) + 64;
+      if (pw > 900) pw = 900;
+      if (pw < 300) pw = 300;
+      int ph = 58;
+      a->prepare_surf = make_cache_surface(pw, ph, 236);
+      if (a->prepare_surf) {
+        ui_t tmp = a->ui;
+        tmp.screen = a->prepare_surf;
+        tmp.ren = SDL_CreateSoftwareRenderer(a->prepare_surf);
+        if (tmp.ren) {
+          ui_gradient_box(&tmp, 0, 0, pw, ph, 16);
+          ui_text(&tmp, FONT_BODY_B, msg, pw / 2, 8, 0xFFFFFF, ALIGN_CENTER, pw - 36);
+          SDL_DestroyRenderer(tmp.ren);
+        }
+      }
+    }
+    a->overlay_dirty = 1;
+  }
+}
+
+static void overlay_progress(void *ctx, double pos, double duration, int paused) {
+  app_t *a = ctx;
+  a->playing_paused = paused;
+  double rem = duration > 0 ? duration - pos : 0;
+  a->ending_soon = (duration > 30.0 && rem > 0 && rem <= 25.0) ? 1 : 0;
+}
+
+static int overlay_decorate_dirty(void *ctx) {
+  app_t *a = ctx;
+  sync_playback_caches(a);
+  int d = a->overlay_dirty;
+  a->overlay_dirty = 0;
+  return d;
+}
+
 static void overlay_decorate(void *ctx) {
   app_t *a = ctx;
-  ui_t *ui = &a->ui;
-  const int w = 196, h = 244, x = UI_W - 24 - w, y = UI_H - 24 - h;
-  ui_box(ui, x, y, w, h, 18, UI_POP, 235);
-  roundedRectangleRGBA(ui->ren, (Sint16)x, (Sint16)y, (Sint16)(x + w - 1), (Sint16)(y + h - 1), 18,
-                       (UI_BORDER >> 16) & 0xFF, (UI_BORDER >> 8) & 0xFF, UI_BORDER & 0xFF, 255);
-  SDL_RenderFlush(ui->ren);
-  draw_qr(a, x + 20, y + 16, 156);
-  ui_text(ui, FONT_TINY, TR("Scan to add", "Leia para pedir"), x + w / 2, y + 180, UI_TEXT, ALIGN_CENTER, w - 12);
-  ui_text(ui, FONT_TINY, TR("songs", "músicas"), x + w / 2, y + 204, UI_ACCENT, ALIGN_CENTER, w - 12);
+  sync_playback_caches(a);
+  a->overlay_dirty = 0;
+  int bar_h = a->ticker_visible ? TICKER_H : 0;
+  if (a->ticker_visible && a->ticker_surf) {
+    SDL_Rect dst = {0, UI_H - TICKER_H, a->ticker_surf->w, a->ticker_surf->h};
+    SDL_BlitSurface(a->ticker_surf, NULL, a->ui.screen, &dst);
+  }
+  if (a->prepare_visible && a->prepare_surf) {
+    SDL_Rect dst = {28, UI_H - bar_h - a->prepare_surf->h - 18, a->prepare_surf->w, a->prepare_surf->h};
+    SDL_BlitSurface(a->prepare_surf, NULL, a->ui.screen, &dst);
+  }
+  if (a->cfg.show_qr_playing && a->qr_surf) {
+    SDL_Rect dst = {UI_W - 24 - a->qr_surf->w, UI_H - 24 - a->qr_surf->h - bar_h, a->qr_surf->w, a->qr_surf->h};
+    SDL_BlitSurface(a->qr_surf, NULL, a->ui.screen, &dst);
+  }
 }
 
-/* ---------- Biblioteca e busca ---------- */
-
-/* HDs montados e a pasta de teste (mesma lista da raiz das pastas). */
-static void start_library_scan(app_t *a) {
-  browser_t roots;
-  browser_init(&roots);
-  browser_open_root(&roots);
-  const char *paths[16];
-  int n = 0;
-  for (int i = 0; i < roots.count && n < 16; i++) paths[n++] = roots.entries[i].path;
-  if (library_scan_async(&a->library, paths, n, INDEX_FILE) == 0)
-    printf("[app] atualizando a biblioteca (%d pastas)\n", n);
-  browser_free(&roots);
-}
-
-static void run_search(app_t *a) {
-  a->result_count = a->result_total = 0;
-  a->result_count = library_search(&a->library, a->query, a->filter, a->results, LIBRARY_MAX_RESULTS,
-                                   &a->result_total);
-  a->result_sel = a->result_scroll = 0;
-  a->result_library_count = library_count(&a->library);
-  printf("[app] busca \"%s\" (filtro %d): %d de %d\n", a->query, a->filter, a->result_count, a->result_total);
-}
-
-static void open_keyboard(app_t *a) {
-  a->ime_active = 1;
-  a->ime_seen = 0;
-  a->ime_text[0] = '\0';
-  SDL_StartTextInput();
-}
-
-static void close_keyboard(app_t *a) {
-  a->ime_active = 0;
-  SDL_StopTextInput();
-}
-
-static void open_search(app_t *a) {
-  if (a->state != ST_SEARCH && a->state != ST_BROWSER) a->back_state = a->state == ST_COUNTDOWN ? ST_IDLE : a->state;
-  a->state = ST_SEARCH;
-  run_search(a);
-}
-
-static void open_browser(app_t *a) {
-  if (a->state != ST_SEARCH && a->state != ST_BROWSER) a->back_state = a->state == ST_COUNTDOWN ? ST_IDLE : a->state;
-  if (browser_is_root(&a->browser)) browser_open_root(&a->browser); /* HDs podem ter mudado */
-  a->state = ST_BROWSER;
-}
-
-/* ---------- Desenho ---------- */
+/* ---------- Desenho das telas ---------- */
 
 static void draw_header(app_t *a, const char *title, const char *subtitle) {
   ui_t *ui = &a->ui;
@@ -639,25 +1176,11 @@ static void draw_toast(app_t *a) {
   ui_text(ui, FONT_BODY, a->toast, UI_W / 2, y + 14, UI_TEXT, ALIGN_CENTER, w - 60);
 }
 
-/* QR code com o endereço do PS5 (quadrado de lado `size`, fundo branco). */
-static void draw_qr(app_t *a, int x, int y, int size) {
-  ui_t *ui = &a->ui;
-  ui_box(ui, x, y, size, size, size / 16, 0xFFFFFF, 255);
-  if (!a->qr_ok) return;
-  int n = qrcodegen_getSize(a->qr);
-  int module = size / (n + 6); /* margem de 3 módulos em volta */
-  int ox = x + (size - module * n) / 2, oy = y + (size - module * n) / 2;
-  for (int r = 0; r < n; r++)
-    for (int c = 0; c < n; c++)
-      if (qrcodegen_getModule(a->qr, c, r)) ui_rect(ui, ox + c * module, oy + r * module, module, module, 0x000000);
-}
-
 static void draw_idle(app_t *a) {
   ui_t *ui = &a->ui;
   ui_clear(ui, UI_BG);
   ui_gradient_rect(ui, 0, 0, UI_W, 5);
 
-  /* Topo: L1 + bandeira BR (PT-BR) e R1 + bandeira EUA (EN), logo ao centro. */
   int lx_flag = 80;
   lx_flag += ui_hint(ui, lx_flag, 48, BTN_L1, "") + 8;
   if (g_lang == LANG_PT) ui_gradient_box(ui, lx_flag - 5, 43, 64, 46, 8);
@@ -666,6 +1189,7 @@ static void draw_idle(app_t *a) {
   lx_flag += ui_hint(ui, lx_flag, 48, BTN_R1, "") + 8;
   if (g_lang == LANG_EN) ui_gradient_box(ui, lx_flag - 5, 43, 64, 46, 8);
   ui_flag(ui, 0, lx_flag, 48, 36);
+
   char lib_status[96];
   if (a->library.scanning)
     snprintf(lib_status, sizeof lib_status, TR("Scanning... %d", "Buscando... %d"), a->library.scan_found);
@@ -675,7 +1199,6 @@ static void draw_idle(app_t *a) {
 
   if (!ui_logo(ui, UI_W / 2, 72)) ui_text(ui, FONT_TITLE, "PlayKaraoke", UI_W / 2, 130, UI_TEXT, ALIGN_CENTER, 0);
 
-  /* Dois cartões equilibrados (PLK 2027): Esquerda = Show, Direita = Celular/QR. */
   const int card_y = 370, card_h = 560;
   const int lx = 80, lw = 1040;
   ui_card(ui, lx, card_y, lw, card_h, 24);
@@ -694,7 +1217,6 @@ static void draw_idle(app_t *a) {
     ui_text(ui, FONT_SMALL, total, lx + 48, card_y + 276, UI_TEXT_3, ALIGN_LEFT, 0);
     if (a->show_on) ui_badge(ui, lx + 48, card_y + 324, TR("SHOW IN PROGRESS", "SHOW EM ANDAMENTO"), UI_FIELD, UI_OK, 0);
 
-    /* Botão primário único em degradê. */
     ui_gradient_box(ui, lx + 48, card_y + card_h - 116, 440, 72, 16);
     ui_hint_bright(ui, lx + 78, card_y + card_h - 98, BTN_CROSS, TR("Start show", "Começar show"));
   } else {
@@ -707,22 +1229,38 @@ static void draw_idle(app_t *a) {
     ui_hint_bright(ui, lx + 78, card_y + card_h - 98, BTN_TRIANGLE, TR("Search songs", "Buscar música"));
   }
 
-  /* Direita: cartão do celular com o QR code. */
+  /* Direita: cartão do celular (1 QR grande, ou 2 QRs quando Wi-Fi QR estiver ligado). */
   const int rx = 1160, rw = 680;
   ui_card(ui, rx, card_y, rw, card_h, 24);
-  ui_text(ui, FONT_SMALL, TR("REQUEST FROM YOUR PHONE", "PEÇA PELO CELULAR"), rx + rw / 2, card_y + 36, UI_ACCENT, ALIGN_CENTER, 0);
-  draw_qr(a, rx + (rw - 320) / 2, card_y + 84, 320);
-  ui_text(ui, FONT_BODY_B, a->url, rx + rw / 2, card_y + 432, UI_ACCENT, ALIGN_CENTER, rw - 64);
-  ui_text(ui, FONT_SMALL, TR("Connect to the same Wi-Fi as the PS5", "Conecte no mesmo Wi-Fi do PS5"), rx + rw / 2, card_y + 484, UI_TEXT_2, ALIGN_CENTER, rw - 64);
+  if (a->cfg.wifi_qr_enabled && a->cfg.wifi_ssid[0] && a->wifi_qr_ok) {
+    ui_text(ui, FONT_SMALL, TR("CONNECT & REQUEST SONGS", "CONECTE E PEÇA MÚSICAS"), rx + rw / 2, card_y + 34, UI_ACCENT, ALIGN_CENTER, 0);
+    const int qsz = 240;
+    const int q1x = rx + 56, q2x = rx + rw - 56 - qsz, qy = card_y + 124;
+    ui_text(ui, FONT_SMALL, TR("1. Wi-Fi", "1. Wi-Fi"), q1x + qsz / 2, card_y + 84, UI_TEXT, ALIGN_CENTER, qsz);
+    draw_qr_on(ui, a->wifi_qr, a->wifi_qr_ok, q1x, qy, qsz);
+    ui_text(ui, FONT_TINY, a->cfg.wifi_ssid, q1x + qsz / 2, qy + qsz + 18, UI_TEXT_2, ALIGN_CENTER, qsz + 24);
+
+    ui_text(ui, FONT_SMALL, TR("2. Songs", "2. Músicas"), q2x + qsz / 2, card_y + 84, UI_TEXT, ALIGN_CENTER, qsz);
+    draw_qr(a, q2x, qy, qsz);
+    ui_text(ui, FONT_TINY, a->url, q2x + qsz / 2, qy + qsz + 18, UI_ACCENT, ALIGN_CENTER, qsz + 24);
+
+    ui_text(ui, FONT_SMALL, TR("Join Wi-Fi (1), then scan (2)", "Entre no Wi-Fi (1) e depois leia (2)"),
+            rx + rw / 2, card_y + 492, UI_TEXT_2, ALIGN_CENTER, rw - 48);
+  } else {
+    ui_text(ui, FONT_SMALL, TR("REQUEST FROM YOUR PHONE", "PEÇA PELO CELULAR"), rx + rw / 2, card_y + 36, UI_ACCENT, ALIGN_CENTER, 0);
+    draw_qr(a, rx + (rw - 320) / 2, card_y + 84, 320);
+    ui_text(ui, FONT_BODY_B, a->url, rx + rw / 2, card_y + 432, UI_ACCENT, ALIGN_CENTER, rw - 64);
+    ui_text(ui, FONT_SMALL, TR("Connect to the same Wi-Fi as the PS5", "Conecte no mesmo Wi-Fi do PS5"), rx + rw / 2, card_y + 484, UI_TEXT_2, ALIGN_CENTER, rw - 64);
+  }
 
   if (next) {
-    static const ui_button_t b[] = {BTN_CROSS, BTN_TRIANGLE, BTN_SQUARE, BTN_OPTIONS, BTN_CIRCLE};
-    const char *const l[] = {TR("Start", "Começar"), TR("Search songs", "Buscar música"), TR("Folders", "Pastas"), TR("Queue", "Fila"), TR("Quit", "Sair")};
-    ui_footer(ui, b, l, 5);
+    static const ui_button_t b[] = {BTN_CROSS, BTN_TRIANGLE, BTN_SQUARE, BTN_OPTIONS, BTN_TOUCH, BTN_CIRCLE};
+    const char *const l[] = {TR("Start", "Começar"), TR("Search", "Buscar"), TR("Folders", "Pastas"), TR("Queue", "Fila"), TR("Settings", "Config"), TR("Quit", "Sair")};
+    ui_footer(ui, b, l, 6);
   } else {
-    static const ui_button_t b[] = {BTN_TRIANGLE, BTN_SQUARE, BTN_CIRCLE};
-    const char *const l[] = {TR("Search songs", "Buscar música"), TR("Folders", "Pastas"), TR("Quit", "Sair")};
-    ui_footer(ui, b, l, 3);
+    static const ui_button_t b[] = {BTN_TRIANGLE, BTN_SQUARE, BTN_TOUCH, BTN_CIRCLE};
+    const char *const l[] = {TR("Search songs", "Buscar música"), TR("Folders", "Pastas"), TR("Settings", "Config"), TR("Quit", "Sair")};
+    ui_footer(ui, b, l, 4);
   }
 }
 
@@ -735,7 +1273,6 @@ static void draw_folder_icon(ui_t *ui, int x, int y, int selected) {
   SDL_RenderFlush(ui->ren);
 }
 
-/* Caixinha à esquerda: marcada = a música está na fila. */
 static void draw_checkbox(ui_t *ui, int x, int y, int checked) {
   if (!checked) {
     ui_box(ui, x, y, 32, 32, 8, UI_BORDER, 255);
@@ -753,8 +1290,6 @@ static void draw_selection(ui_t *ui, int y) {
   ui_gradient_rect(ui, 80, y + 10, 5, ROW_H - 26);
 }
 
-/* Uma linha de música: caixinha (na fila?), "Artista – Título", código e
- * formato à direita. */
 static void draw_song_row(app_t *a, int y, const char *path, int selected) {
   ui_t *ui = &a->ui;
   if (selected) draw_selection(ui, y);
@@ -772,7 +1307,6 @@ static void draw_song_row(app_t *a, int y, const char *path, int selected) {
   ui_text(ui, selected ? FONT_BODY_B : FONT_BODY, line, 162, y + 8, UI_TEXT, ALIGN_LEFT, right - 162);
 }
 
-/* Caminho amigável para o breadcrumb do navegador de pastas. */
 static void friendly_path(const char *path, char *out, size_t size) {
   if (strncmp(path, SONGS_DIR, strlen(SONGS_DIR)) == 0) {
     snprintf(out, size, "%s%s", TR("PS5 Internal", "Armazenamento interno"), path + strlen(SONGS_DIR));
@@ -785,13 +1319,17 @@ static void friendly_path(const char *path, char *out, size_t size) {
   }
 }
 
-static void draw_browser(app_t *a) {
+static void draw_browser(app_t *a, int picker_mode) {
   ui_t *ui = &a->ui;
   browser_t *b = &a->browser;
   char crumb[1024];
-  if (browser_is_root(b)) snprintf(crumb, sizeof crumb, "%s", TR("Choose where your songs are", "Escolha onde estão as músicas"));
-  else friendly_path(b->path, crumb, sizeof crumb);
-  draw_header(a, TR("Folders", "Pastas"), crumb);
+  if (browser_is_root(b))
+    snprintf(crumb, sizeof crumb, "%s",
+             picker_mode ? TR("Open a drive and press Square to use the current folder", "Abra o HD e aperte Quadrado para escolher a pasta atual")
+                         : TR("Choose where your songs are", "Escolha onde estão as músicas"));
+  else
+    friendly_path(b->path, crumb, sizeof crumb);
+  draw_header(a, picker_mode ? TR("Choose music folder", "Escolher pasta das músicas") : TR("Folders", "Pastas"), crumb);
 
   ui_card(ui, 64, LIST_Y - 16, UI_W - 128, ROWS * ROW_H + 26, 20);
 
@@ -799,7 +1337,10 @@ static void draw_browser(app_t *a) {
   if (b->sel >= b->scroll + ROWS) b->scroll = b->sel - ROWS + 1;
 
   if (b->count == 0)
-    ui_text(ui, FONT_BODY, TR("No songs in this folder.", "Nenhuma música nesta pasta."), UI_W / 2, 480, UI_TEXT_3, ALIGN_CENTER, 0);
+    ui_text(ui, FONT_BODY,
+            picker_mode ? TR("No subfolders here. Press Square to use this folder.", "Sem subpastas aqui. Aperte Quadrado para usar esta pasta.")
+                        : TR("No songs in this folder.", "Nenhuma música nesta pasta."),
+            UI_W / 2, 480, UI_TEXT_3, ALIGN_CENTER, 1500);
 
   for (int r = 0; r < ROWS && b->scroll + r < b->count; r++) {
     int i = b->scroll + r;
@@ -824,11 +1365,17 @@ static void draw_browser(app_t *a) {
     ui_box(ui, UI_W - 44, thumb_y, 8, thumb_h, 4, UI_BRAND, 255);
   }
 
-  const bentry_t *sel = browser_selected(b);
-  const char *cross = !sel ? TR("Open", "Abrir") : sel->is_dir ? TR("Open", "Abrir") : in_queue(a, sel->path) ? TR("Remove", "Tirar da fila") : TR("Add", "Adicionar");
-  const ui_button_t bt[] = {BTN_CROSS, BTN_SQUARE, BTN_OPTIONS, BTN_CIRCLE};
-  const char *const l[] = {cross, TR("Start show", "Iniciar show"), TR("Queue", "Fila"), TR("Back", "Voltar")};
-  ui_footer(ui, bt, l, 4);
+  if (picker_mode) {
+    const ui_button_t bt[] = {BTN_CROSS, BTN_SQUARE, BTN_TRIANGLE, BTN_CIRCLE};
+    const char *const l[] = {TR("Open", "Abrir"), TR("Use this folder", "Usar esta pasta"), TR("All drives", "Todos os HDs"), TR("Back", "Voltar")};
+    ui_footer(ui, bt, l, 4);
+  } else {
+    const bentry_t *sel = browser_selected(b);
+    const char *cross = !sel ? TR("Open", "Abrir") : sel->is_dir ? TR("Open", "Abrir") : in_queue(a, sel->path) ? TR("Remove", "Tirar da fila") : TR("Add", "Adicionar");
+    const ui_button_t bt[] = {BTN_CROSS, BTN_SQUARE, BTN_OPTIONS, BTN_CIRCLE};
+    const char *const l[] = {cross, TR("Start show", "Iniciar show"), TR("Queue", "Fila"), TR("Back", "Voltar")};
+    ui_footer(ui, bt, l, 4);
+  }
   draw_toast(a);
 }
 
@@ -842,7 +1389,6 @@ static void draw_search(app_t *a) {
     snprintf(status, sizeof status, TR("Library: %d songs", "Biblioteca: %d músicas"), total);
   draw_header(a, TR("Search songs", "Buscar música"), status);
 
-  /* Campo de busca + pílulas segmentadas de formato (R1: All | CDG | MP4). */
   ui_card(ui, 64, 168, UI_W - 128, 92, 18);
   int fx = UI_W - 96;
   static const char *const flabels[3] = {"MP4", "CDG", NULL};
@@ -907,7 +1453,6 @@ static void draw_countdown(app_t *a) {
   qsong_t *song = queue_current(&a->queue, &who);
   if (!song) return;
 
-  /* Cartão de palco (esquerda): cantor, música, tom, barra de progresso e botão primário. */
   const int lx = 80, ly = 140, lw = 1140, lh = 790;
   ui_card(ui, lx, ly, lw, lh, 24);
   ui_badge(ui, lx + 48, ly + 44, TR("UP NEXT", "A SEGUIR"), UI_PANEL_HI, UI_ACCENT, 0);
@@ -930,19 +1475,18 @@ static void draw_countdown(app_t *a) {
   snprintf(ctxt, sizeof ctxt, TR("Starting in %ds", "Começando em %ds"), secs);
   ui_text(ui, FONT_HEADING, ctxt, lx + 48, ly + 420, UI_ACCENT, ALIGN_LEFT, 0);
 
-  /* Barra de progresso em degradê (10s -> 0s). */
+  int total_ms = a->cfg.countdown_sec * 1000;
+  if (total_ms <= 0) total_ms = 10000;
   const int bx = lx + 48, by = ly + 498, bw = lw - 96, bh = 22;
   ui_box(ui, bx, by, bw, bh, 11, UI_FIELD, 255);
-  int fill = bw * (COUNTDOWN_SEC * 1000 - left_ms) / (COUNTDOWN_SEC * 1000);
+  int fill = bw * (total_ms - left_ms) / total_ms;
   if (fill < 22) fill = 22;
   if (fill > bw) fill = bw;
   ui_gradient_box(ui, bx, by, fill, bh, 11);
 
-  /* Botão primário único em degradê. */
   ui_gradient_box(ui, lx + 48, ly + lh - 120, 420, 74, 16);
   ui_hint_bright(ui, lx + 78, ly + lh - 101, BTN_CROSS, TR("Start now", "Começar agora"));
 
-  /* Coluna direita: QR compacto no topo + "AFTER THAT" embaixo. */
   const int rx = 1256, rw = 584;
   ui_card(ui, rx, ly, rw, 350, 24);
   ui_text(ui, FONT_SMALL, TR("SCAN TO ADD SONGS", "LEIA PARA ADICIONAR"), rx + rw / 2, ly + 24, UI_ACCENT, ALIGN_CENTER, 0);
@@ -955,9 +1499,8 @@ static void draw_countdown(app_t *a) {
   singer_t *ns[3];
   qsong_t *nq[3];
   int n = queue_upcoming(&a->queue, ns, nq, 3);
-  if (n == 0) {
+  if (n == 0)
     ui_text(ui, FONT_SMALL, TR("No more songs in queue.", "Nenhuma outra música na fila."), rx + 36, ay + 96, UI_TEXT_3, ALIGN_LEFT, rw - 72);
-  }
   for (int i = 0; i < n; i++) {
     int ry = ay + 84 + i * 100;
     char s[512], num[16];
@@ -990,7 +1533,13 @@ static void draw(app_t *a) {
   switch (a->state) {
     case ST_IDLE: draw_idle(a); draw_toast(a); break;
     case ST_SEARCH: draw_search(a); break;
-    case ST_BROWSER: draw_browser(a); break;
+    case ST_BROWSER: draw_browser(a, 0); break;
+    case ST_SETTINGS:
+      settings_view_draw(&a->ui, &a->cfg, &a->settings_view, a->admin_url,
+                         a->library.scanning, a->library.scan_found, library_count(&a->library));
+      draw_toast(a);
+      break;
+    case ST_PICK_DIR: draw_browser(a, 1); break;
     case ST_COUNTDOWN: draw_countdown(a); break;
     case ST_QUEUE: queue_view_draw(&a->ui, &a->queue, &a->queue_view, 0); break;
     case ST_CONFIRM_EXIT: draw_confirm_exit(a); break;
@@ -1006,6 +1555,7 @@ static void on_idle(app_t *a, action_t act) {
   else if (act == ACT_R1) i18n_set(LANG_EN);
   else if (act == ACT_TRIANGLE) open_search(a);
   else if (act == ACT_SQUARE) open_browser(a);
+  else if (act == ACT_TOUCH) open_settings(a);
   else if (act == ACT_CROSS && queue_current(&a->queue, NULL)) start_countdown(a);
   else if (act == ACT_CIRCLE) a->state = ST_CONFIRM_EXIT;
 }
@@ -1034,6 +1584,86 @@ static void on_browser(app_t *a, action_t act) {
       break;
     default:
       break;
+  }
+}
+
+static void on_pick_dir(app_t *a, action_t act) {
+  browser_t *b = &a->browser;
+  const bentry_t *sel = browser_selected(b);
+  switch (act) {
+    case ACT_UP: browser_move(b, -1); break;
+    case ACT_DOWN: browser_move(b, 1); break;
+    case ACT_LEFT: browser_move(b, -ROWS); break;
+    case ACT_RIGHT: browser_move(b, ROWS); break;
+    case ACT_CROSS:
+      if (sel && sel->is_dir) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s", sel->path);
+        if (browser_open(b, path) != 0) show_toast(a, TR("Couldn't open that folder.", "Não consegui abrir essa pasta."));
+      }
+      break;
+    case ACT_SQUARE: {
+      const char *chosen = !browser_is_root(b) ? b->path : (sel ? sel->path : "");
+      if (!chosen[0]) {
+        show_toast(a, TR("Select a drive or open a folder first.", "Escolha um HD ou abra uma pasta primeiro."));
+        break;
+      }
+      snprintf(a->cfg.scan_root, sizeof a->cfg.scan_root, "%s", chosen);
+      save_config(a);
+      b->dirs_only = 0;
+      start_library_scan(a);
+      show_toast(a, TR("Music folder updated: rescanning...", "Pasta das músicas atualizada: buscando..."));
+      a->state = ST_SETTINGS;
+      break;
+    }
+    case ACT_TRIANGLE:
+      a->cfg.scan_root[0] = '\0';
+      save_config(a);
+      b->dirs_only = 0;
+      start_library_scan(a);
+      show_toast(a, TR("Using all drives: rescanning...", "Usando todos os HDs: buscando..."));
+      a->state = ST_SETTINGS;
+      break;
+    case ACT_CIRCLE:
+      if (browser_up(b) != 0) {
+        b->dirs_only = 0;
+        a->state = ST_SETTINGS;
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+static void on_settings(app_t *a, action_t act) {
+  if (act == ACT_TEXT_ENTER && a->ime_for_pin) {
+    char pin[256];
+    snprintf(pin, sizeof pin, "%s", a->ime_text);
+    close_keyboard(a);
+    trim_spaces(pin);
+    if (config_valid_pin(pin)) {
+      snprintf(a->cfg.admin_pin, sizeof a->cfg.admin_pin, "%s", pin);
+      save_config(a);
+      show_toast(a, TR("Admin PIN updated.", "PIN do Admin atualizado."));
+    } else {
+      show_toast(a, TR("PIN must be 4 digits (e.g. 1234).", "O PIN precisa ter 4 números (ex.: 1234)."));
+    }
+    return;
+  }
+  sv_result_t r = settings_view_act(&a->cfg, &a->settings_view, to_settings_action(act));
+  if (r == SV_RES_CLOSE) {
+    a->state = ST_IDLE;
+  } else if (r == SV_RES_SAVED) {
+    save_config(a);
+    refresh_wifi_qr(a);
+  } else if (r == SV_RES_PICK_SCAN_ROOT) {
+    open_dir_picker(a);
+  } else if (r == SV_RES_RESCAN) {
+    start_library_scan(a);
+    show_toast(a, TR("Rescanning library...", "Reescaneando biblioteca..."));
+  } else if (r == SV_RES_EDIT_PIN) {
+    a->ime_for_pin = 1;
+    open_keyboard(a);
   }
 }
 
@@ -1102,24 +1732,34 @@ static void play_current(app_t *a) {
   int id = song->id;
   printf("[app] vez de %s: %s\n", who->name, path);
 
-  static const playback_overlay_t overlay_fns = {NULL,          overlay_open,      overlay_draw, overlay_event,
-                                                 overlay_animating, overlay_tick, overlay_decorate};
+  static const playback_overlay_t overlay_fns = {
+    NULL, overlay_open, overlay_draw, overlay_event, overlay_animating,
+    overlay_tick, overlay_decorate, overlay_decorate_dirty, overlay_progress
+  };
   playback_overlay_t overlay = overlay_fns;
   overlay.ctx = a;
 
   reset_nav(a);
   a->playing_id = id;
   a->playing_semitones = song->semitones;
+  a->playing_paused = 0;
+  a->ending_soon = 0;
+  a->ticker_cache_key[0] = '\0';
+  a->prepare_cache_key[0] = '\0';
   publish_state(a);
   char display[512];
   songinfo_display(&song->info, display, sizeof display);
   playback_result_t r = playback_play(a->win, &a->osd, &overlay, path, display, &a->playing_semitones,
-                                      &a->volume, error, sizeof error);
+                                      &a->volume, &a->cfg.av_offset_ms, error, sizeof error);
   a->playing_id = 0;
   a->playing_semitones = 0;
+  a->playing_paused = 0;
+  a->ending_soon = 0;
+  osd_set_bottom_inset(&a->osd, 0);
   reset_nav(a);
 
-  queue_complete(&a->queue, id);
+  if (r == PLAYBACK_SKIPPED) queue_skip_turn(&a->queue);
+  else queue_complete(&a->queue, id);
   if (r == PLAYBACK_FAILED) show_toast(a, error);
   after_turn(a);
 }
@@ -1129,11 +1769,31 @@ static void play_current(app_t *a) {
 int sceUserServiceInitialize(void *params);
 int sceSystemServiceLoadExec(const char *path, const char *const *argv);
 
+static void setup_native_log(void) {
+  struct stat st;
+  if (fstat(STDOUT_FILENO, &st) == 0 && S_ISREG(st.st_mode)) return; /* já redirecionado pelo launcher */
+  if (isatty(STDOUT_FILENO)) return;
+  rename(LOG_DIR "/app.log", LOG_DIR "/app.prev.log");
+  if (freopen(LOG_DIR "/app.log", "w", stdout)) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    (void)dup2(fileno(stdout), STDERR_FILENO);
+  }
+}
+
 int main(void) {
+  mkdir(DATA_DIR, 0755);
+  mkdir(LOG_DIR, 0755);
+  mkdir(CACHE_DIR, 0755);
+  mkdir(SONGS_DIR, 0755);
+  setup_native_log();
   printf("[app] iniciando\n");
-  i18n_load();
-  /* Serviço de usuário do PS5: sem ele, o navegador que abre os vídeos do
-   * YouTube fica sem usuário (sceUserServiceGetInitialUser 0x80960006). */
+
+  static app_t app;
+  app_t *a = &app;
+  config_load_file(&a->cfg, CONFIG_FILE);
+  g_lang = a->cfg.lang;
+  i18n_set_saver(on_lang_saved, a);
+
   int us = sceUserServiceInitialize(NULL);
   if (us) printf("[app] sceUserServiceInitialize: 0x%08x\n", (unsigned)us);
 
@@ -1142,44 +1802,36 @@ int main(void) {
     return 1;
   }
 
-  /* O SDL do PacBrew não tem renderer acelerado na janela: tudo é desenhado
-   * por software na superfície da janela e enviado com SDL_UpdateWindowSurface. */
   SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "software");
 
-  static app_t app;
-  app_t *a = &app;
   a->win = SDL_CreateWindow("PlayKaraoke", 0, 0, UI_W, UI_H, 0);
   if (!a->win || ui_init(&a->ui, a->win) != 0) {
     printf("[app] janela/interface falhou: %s\n", SDL_GetError());
     SDL_Quit();
     return 1;
   }
-  mkdir("/data/playkaraoke", 0755);
-  mkdir(CACHE_DIR, 0755);
-  mkdir(SONGS_DIR, 0755);
+
   osd_init(&a->osd, &a->ui);
   queue_init(&a->queue);
   browser_init(&a->browser);
   library_init(&a->library);
   a->results = calloc(LIBRARY_MAX_RESULTS, sizeof *a->results);
   if (!a->results) return 1;
-  /* Índice salvo vale na hora; a varredura atualiza em segundo plano. */
   printf("[app] biblioteca: %d musicas no indice salvo\n", library_load(&a->library, INDEX_FILE));
   start_library_scan(a);
   a->volume = VOLUME_DEFAULT;
   a->state = a->back_state = ST_IDLE;
 
-  /* Celulares: servidor, endereço e QR code. */
+  /* Celulares e admin: servidor, IP offline-first e QRs. */
   a->wake_event = SDL_RegisterEvents(1);
   a->state_json = malloc(STATE_MAX);
-  char ip[32];
-  local_ip(ip, sizeof ip);
-  snprintf(a->url, sizeof a->url, "http://%s:%d", ip, SERVER_PORT);
-  uint8_t qr_temp[qrcodegen_BUFFER_LEN_MAX];
-  a->qr_ok = qrcodegen_encodeText(a->url, qr_temp, a->qr, qrcodegen_Ecc_MEDIUM, qrcodegen_VERSION_MIN,
-                                  qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true);
-  if (a->state_json)
+  a->admin_json = malloc(STATE_MAX);
+  refresh_network(a);
+  refresh_wifi_qr(a);
+  if (a->state_json && a->admin_json) {
     a->server = server_start(SERVER_PORT, &a->library, www_index_html, www_index_html_size, wake_main, a);
+    if (a->server) server_set_admin_pin(a->server, a->cfg.admin_pin);
+  }
   printf("[app] celulares: %s (%s)\n", a->url, a->server ? "servidor ok" : "servidor falhou");
 
   Uint32 last_draw = 0;
@@ -1202,10 +1854,20 @@ int main(void) {
     if (act == ACT_QUIT) break;
     if (act != ACT_NONE) dirty = 1;
 
+    /* Recheca IP na Home se ainda estiver 0.0.0.0 (rede conectou após abrir o app). */
+    if ((a->state == ST_IDLE || a->state == ST_SETTINGS) && strcmp(a->ip, "0.0.0.0") == 0) {
+      Uint32 now = SDL_GetTicks();
+      if (now - a->last_ip_check >= 3000) {
+        a->last_ip_check = now;
+        if (refresh_network(a)) dirty = 1;
+      }
+    }
+
     unsigned version = a->queue.version;
     state_t before = a->state;
+    int had_cmd = a->server && server_pending(a->server);
     service_phones(a, NULL);
-    if (a->queue.version != version || a->state != before) dirty = 1;
+    if (had_cmd || a->queue.version != version || a->state != before) dirty = 1;
 
     /* Teclado do PS5 fechado sem OK = cancelado. */
     if (a->ime_active) {
@@ -1216,8 +1878,9 @@ int main(void) {
       }
     }
 
-    /* OPTIONS abre a fila de qualquer tela. */
-    if (act == ACT_OPTIONS && a->state != ST_QUEUE && a->state != ST_CONFIRM_EXIT) {
+    /* OPTIONS abre a fila de qualquer tela (exceto Config/Seletor/Sair). */
+    if (act == ACT_OPTIONS && a->state != ST_QUEUE && a->state != ST_CONFIRM_EXIT &&
+        a->state != ST_SETTINGS && a->state != ST_PICK_DIR) {
       open_queue(a);
       continue;
     }
@@ -1226,13 +1889,14 @@ int main(void) {
       case ST_IDLE: on_idle(a, act); break;
       case ST_SEARCH:
         on_search(a, act);
-        /* A biblioteca terminou de atualizar: refaz a busca atual. */
         if (!a->library.scanning && library_count(&a->library) != a->result_library_count) {
           run_search(a);
           dirty = 1;
         }
         break;
       case ST_BROWSER: on_browser(a, act); break;
+      case ST_SETTINGS: on_settings(a, act); break;
+      case ST_PICK_DIR: on_pick_dir(a, act); break;
       case ST_QUEUE:
         if (queue_view_act(&a->queue, &a->queue_view, to_queue_action(act), 0)) close_queue(a);
         break;
@@ -1249,13 +1913,11 @@ int main(void) {
         break;
     }
 
-    /* Contagem, avisos e a atualização da biblioteca mudam sozinhos:
-     * redesenha a cada 250 ms enquanto houver algo assim na tela. */
     int now_scanning = a->library.scanning;
     if (was_scanning && !now_scanning) dirty = 1;
     was_scanning = now_scanning;
     int animating = a->state == ST_COUNTDOWN || toast_visible(a) || a->toast[0] ||
-                    ((a->state == ST_IDLE || a->state == ST_SEARCH) && now_scanning) ||
+                    ((a->state == ST_IDLE || a->state == ST_SEARCH || a->state == ST_SETTINGS) && now_scanning) ||
                     (a->state == ST_QUEUE && queue_view_has_toast(&a->queue_view));
     if (animating && SDL_GetTicks() - last_draw >= 250) {
       dirty = 1;
@@ -1265,6 +1927,13 @@ int main(void) {
 
   printf("[app] fim\n");
   fflush(stdout);
+  if (a->qr_surf) SDL_FreeSurface(a->qr_surf);
+  if (a->ticker_surf) SDL_FreeSurface(a->ticker_surf);
+  if (a->prepare_surf) SDL_FreeSurface(a->prepare_surf);
+  server_stop(a->server);
+  free(a->state_json);
+  free(a->admin_json);
+  free(a->results);
   library_free(&a->library);
   ui_free(&a->ui);
   SDL_DestroyWindow(a->win);
