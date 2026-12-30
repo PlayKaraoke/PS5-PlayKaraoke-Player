@@ -30,8 +30,17 @@ int main(void) {
   CHECK(c.countdown_sec == 10, "default countdown 10s");
   CHECK(c.songs_per_singer == 5, "default songs_per_singer 5");
   CHECK(c.ticker_enabled == 1, "default ticker on");
+  CHECK(c.ticker_upcoming == 1, "default ticker_upcoming on");
   CHECK(c.ticker_count == 3, "default ticker_count 3");
-  CHECK(c.ticker_msg[0] == '\0', "default ticker_msg empty");
+  CHECK(strcmp(c.ticker_upcoming_color, "#FFFFFF") == 0, "default ticker_upcoming_color #FFFFFF");
+  CHECK(c.ticker_text_on[0] == 0 && c.ticker_text_on[1] == 0 && c.ticker_text_on[2] == 0, "default ticker_text_on all 0");
+  CHECK(c.ticker_text[0][0] == '\0' && c.ticker_text[1][0] == '\0' && c.ticker_text[2][0] == '\0', "default ticker_text all empty");
+  CHECK(strcmp(c.ticker_text_color[0], "#FFD400") == 0 &&
+        strcmp(c.ticker_text_color[1], "#FFFFFF") == 0 &&
+        strcmp(c.ticker_text_color[2], "#FFFFFF") == 0, "default ticker_text_color");
+  CHECK(strcmp(c.ticker_bg, "#000000") == 0, "default ticker_bg #000000");
+  CHECK(c.ticker_size == 1, "default ticker_size medium (1)");
+  CHECK(c.ticker_speed == 5, "default ticker_speed 5");
   CHECK(c.upcoming_notice == 1, "default upcoming_notice on");
   CHECK(c.show_qr_playing == 1, "default show_qr_playing on");
   CHECK(c.av_offset_ms == 0, "default av_offset_ms 0");
@@ -54,8 +63,21 @@ int main(void) {
   c.countdown_sec = 20;
   c.songs_per_singer = 2;
   c.ticker_enabled = 0;
-  c.ticker_count = 4;
-  snprintf(c.ticker_msg, sizeof c.ticker_msg, "Aniversário do Jorge!");
+  c.ticker_upcoming = 0;
+  c.ticker_count = 1;
+  snprintf(c.ticker_upcoming_color, sizeof c.ticker_upcoming_color, "#00ffcc");
+  c.ticker_text_on[0] = 1;
+  snprintf(c.ticker_text[0], sizeof c.ticker_text[0], "*Aniversário* do Jorge!");
+  snprintf(c.ticker_text_color[0], sizeof c.ticker_text_color[0], "#ff5500");
+  c.ticker_text_on[1] = 1;
+  snprintf(c.ticker_text[1], sizeof c.ticker_text[1], "Peça pelo QR code");
+  snprintf(c.ticker_text_color[1], sizeof c.ticker_text_color[1], "#aabbcc");
+  c.ticker_text_on[2] = 0;
+  snprintf(c.ticker_text[2], sizeof c.ticker_text[2], "Aviso 3");
+  snprintf(c.ticker_text_color[2], sizeof c.ticker_text_color[2], "#123456");
+  snprintf(c.ticker_bg, sizeof c.ticker_bg, "#181826");
+  c.ticker_size = 3;
+  c.ticker_speed = 8;
   c.upcoming_notice = 0;
   c.show_qr_playing = 0;
   c.av_offset_ms = 225;
@@ -76,8 +98,17 @@ int main(void) {
   CHECK(loaded.lang == LANG_PT, "roundtrip lang");
   CHECK(strcmp(loaded.scan_root, "/mnt/usb1/Karaoke Master") == 0, "roundtrip scan_root");
   CHECK(loaded.autoplay == 0 && loaded.countdown_sec == 20, "roundtrip autoplay & countdown");
-  CHECK(loaded.songs_per_singer == 2 && loaded.ticker_enabled == 0 && loaded.ticker_count == 4, "roundtrip limit & ticker");
-  CHECK(strcmp(loaded.ticker_msg, "Aniversário do Jorge!") == 0, "roundtrip ticker_msg UTF-8");
+  CHECK(loaded.songs_per_singer == 2 && loaded.ticker_enabled == 0 && loaded.ticker_upcoming == 0 &&
+        loaded.ticker_count == 1, "roundtrip limit & ticker flags/count");
+  CHECK(strcmp(loaded.ticker_upcoming_color, "#00FFCC") == 0, "roundtrip ticker_upcoming_color normalized uppercase");
+  CHECK(loaded.ticker_text_on[0] == 1 && strcmp(loaded.ticker_text[0], "*Aniversário* do Jorge!") == 0 &&
+        strcmp(loaded.ticker_text_color[0], "#FF5500") == 0, "roundtrip ticker_text1 UTF-8 + bold + color");
+  CHECK(loaded.ticker_text_on[1] == 1 && strcmp(loaded.ticker_text[1], "Peça pelo QR code") == 0 &&
+        strcmp(loaded.ticker_text_color[1], "#AABBCC") == 0, "roundtrip ticker_text2");
+  CHECK(loaded.ticker_text_on[2] == 0 && strcmp(loaded.ticker_text[2], "Aviso 3") == 0 &&
+        strcmp(loaded.ticker_text_color[2], "#123456") == 0, "roundtrip ticker_text3");
+  CHECK(strcmp(loaded.ticker_bg, "#181826") == 0 && loaded.ticker_size == 3 && loaded.ticker_speed == 8,
+        "roundtrip ticker_bg/size/speed");
   CHECK(loaded.upcoming_notice == 0 && loaded.show_qr_playing == 0, "roundtrip notices & qr");
   CHECK(loaded.av_offset_ms == 225, "roundtrip av_offset_ms");
   CHECK(loaded.wifi_qr_enabled == 1 && strcmp(loaded.wifi_ssid, "Festa do Jorge") == 0 &&
@@ -94,6 +125,11 @@ int main(void) {
              "songs_per_singer=99\n"
              "admin_pin=abc\n"
              "ticker_count=9\n"
+             "ticker_size=99\n"
+             "ticker_speed=99\n"
+             "ticker_bg=notacolor\n"
+             "ticker_upcoming_color=#12345\n"
+             "ticker_text1_color=#GGGGGG\n"
              "ambient_volume=2\n"
              "lang=pt\n");
   fclose(f);
@@ -104,7 +140,40 @@ int main(void) {
   CHECK(loaded.songs_per_singer == 5, "invalid songs_per_singer falls back to 5");
   CHECK(strcmp(loaded.admin_pin, "1234") == 0, "invalid pin falls back to 1234");
   CHECK(loaded.ticker_count == 5, "ticker_count clamped to 5");
+  CHECK(loaded.ticker_size == 1, "invalid ticker_size falls back to medium (1)");
+  CHECK(loaded.ticker_speed == 10, "ticker_speed clamped high to 10");
+  CHECK(strcmp(loaded.ticker_bg, "#000000") == 0, "invalid ticker_bg falls back to #000000");
+  CHECK(strcmp(loaded.ticker_upcoming_color, "#FFFFFF") == 0, "invalid ticker_upcoming_color falls back to #FFFFFF");
+  CHECK(strcmp(loaded.ticker_text_color[0], "#FFD400") == 0, "invalid ticker_text1_color falls back to #FFD400");
   CHECK(loaded.ambient_volume == 10, "ambient_volume clamped low to 10");
+
+  loaded.ticker_count = 0;
+  loaded.ticker_speed = -5;
+  config_clamp(&loaded);
+  CHECK(loaded.ticker_count == 1 && loaded.ticker_speed == 1, "ticker_count/speed clamp low to 1");
+  CHECK(config_valid_hex_color("#00aAfF") == 1 && config_valid_hex_color("00aaff") == 0 &&
+        config_valid_hex_color("#123") == 0 && config_valid_hex_color("#12345G") == 0, "hex color validator");
+  CHECK(config_parse_hex_color("#1a2B3c", 0) == 0x1A2B3Cu && config_parse_hex_color("bad", 0xABCDEFu) == 0xABCDEFu,
+        "hex color parser");
+
+  /* 3b. Legacy ticker_msg migration + explicit ticker_text1 precedence in any key order */
+  f = fopen(path, "w");
+  fprintf(f, "ticker_msg=Feliz Aniversário!\n");
+  fclose(f);
+  CHECK(config_load_file(&loaded, path) == 0 && loaded.ticker_text_on[0] == 1 &&
+        strcmp(loaded.ticker_text[0], "Feliz Aniversário!") == 0, "legacy ticker_msg migrates to text1 on");
+
+  f = fopen(path, "w");
+  fprintf(f, "ticker_text1=Novo Aviso\nticker_text1_on=0\nticker_msg=Velho Aviso\n");
+  fclose(f);
+  CHECK(config_load_file(&loaded, path) == 0 && loaded.ticker_text_on[0] == 0 &&
+        strcmp(loaded.ticker_text[0], "Novo Aviso") == 0, "explicit ticker_text1 wins over trailing ticker_msg");
+
+  f = fopen(path, "w");
+  fprintf(f, "ticker_msg=Velho Aviso\nticker_text1=Novo Aviso\nticker_text1_on=0\n");
+  fclose(f);
+  CHECK(config_load_file(&loaded, path) == 0 && loaded.ticker_text_on[0] == 0 &&
+        strcmp(loaded.ticker_text[0], "Novo Aviso") == 0, "explicit ticker_text1 wins over leading ticker_msg");
 
   loaded.av_offset_ms = -999;
   config_clamp(&loaded);
@@ -137,10 +206,11 @@ int main(void) {
 
   /* 4b. Regressão Important #3: newline em string nao injeta chave anterior em config.txt */
   config_defaults(&c);
-  snprintf(c.ticker_msg, sizeof c.ticker_msg, "Feliz!\nlang=pt\nautoplay=0");
+  snprintf(c.ticker_text[0], sizeof c.ticker_text[0], "Feliz!\nlang=pt\nautoplay=0");
+  c.ticker_text_on[0] = 1;
   CHECK(config_save_file(&c, path) == 0 && config_load_file(&loaded, path) == 0, "save/load newline test");
-  CHECK(loaded.lang == LANG_EN && loaded.autoplay == 1, "newline in ticker_msg cannot inject earlier keys");
-  CHECK(strchr(loaded.ticker_msg, '\n') == NULL && strchr(loaded.ticker_msg, '\r') == NULL,
+  CHECK(loaded.lang == LANG_EN && loaded.autoplay == 1, "newline in ticker_text cannot inject earlier keys");
+  CHECK(strchr(loaded.ticker_text[0], '\n') == NULL && strchr(loaded.ticker_text[0], '\r') == NULL,
         "newlines stripped from saved string fields");
 
   /* 5. Wi-Fi QR payload escaping */

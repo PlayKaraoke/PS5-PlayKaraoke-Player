@@ -3,6 +3,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "i18n.h"
 
@@ -13,8 +14,15 @@ typedef struct config {
   int countdown_sec;
   int songs_per_singer;
   int ticker_enabled;
+  int ticker_upcoming;
   int ticker_count;
-  char ticker_msg[160];
+  char ticker_upcoming_color[8];
+  int ticker_text_on[3];
+  char ticker_text[3][256];
+  char ticker_text_color[3][8];
+  char ticker_bg[8];
+  int ticker_size;  /* 0=small, 1=medium, 2=large, 3=xlarge */
+  int ticker_speed; /* 1..10 */
   int upcoming_notice;
   int show_qr_playing;
   int av_offset_ms;
@@ -32,6 +40,11 @@ typedef struct config {
 void config_defaults(config_t *c);
 void config_clamp(config_t *c);
 int config_valid_pin(const char *pin);
+int config_valid_hex_color(const char *s);
+uint32_t config_parse_hex_color(const char *s, uint32_t fallback);
+void config_normalize_hex_color(char dst[8], const char *fallback);
+int config_parse_ticker_size(const char *s);
+const char *config_ticker_size_name(int size);
 
 int config_load_file(config_t *c, const char *path);
 int config_save_file(const config_t *c, const char *path);

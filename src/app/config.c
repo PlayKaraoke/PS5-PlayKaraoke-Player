@@ -15,7 +15,15 @@ void config_defaults(config_t *c) {
   c->countdown_sec = 10;
   c->songs_per_singer = 5;
   c->ticker_enabled = 1;
+  c->ticker_upcoming = 1;
   c->ticker_count = 3;
+  snprintf(c->ticker_upcoming_color, sizeof c->ticker_upcoming_color, "#FFFFFF");
+  snprintf(c->ticker_text_color[0], sizeof c->ticker_text_color[0], "#FFD400");
+  snprintf(c->ticker_text_color[1], sizeof c->ticker_text_color[1], "#FFFFFF");
+  snprintf(c->ticker_text_color[2], sizeof c->ticker_text_color[2], "#FFFFFF");
+  snprintf(c->ticker_bg, sizeof c->ticker_bg, "#000000");
+  c->ticker_size = 1;
+  c->ticker_speed = 5;
   c->upcoming_notice = 1;
   c->show_qr_playing = 1;
   c->av_offset_ms = 0;
@@ -32,6 +40,40 @@ int config_valid_pin(const char *pin) {
   for (int i = 0; i < 4; i++)
     if (!isdigit((unsigned char)pin[i])) return 0;
   return pin[4] == '\0';
+}
+
+int config_valid_hex_color(const char *s) {
+  if (!s || s[0] != '#') return 0;
+  for (int i = 1; i <= 6; i++)
+    if (!isxdigit((unsigned char)s[i])) return 0;
+  return s[7] == '\0';
+}
+
+uint32_t config_parse_hex_color(const char *s, uint32_t fallback) {
+  if (!config_valid_hex_color(s)) return fallback;
+  return (uint32_t)strtoul(s + 1, NULL, 16) & 0xFFFFFFu;
+}
+
+void config_normalize_hex_color(char dst[8], const char *fallback) {
+  if (!config_valid_hex_color(dst)) {
+    snprintf(dst, 8, "%s", fallback);
+    return;
+  }
+  for (int i = 1; i <= 6; i++) dst[i] = (char)toupper((unsigned char)dst[i]);
+}
+
+int config_parse_ticker_size(const char *s) {
+  if (!s) return 1;
+  if (strcmp(s, "small") == 0 || strcmp(s, "0") == 0) return 0;
+  if (strcmp(s, "medium") == 0 || strcmp(s, "1") == 0) return 1;
+  if (strcmp(s, "large") == 0 || strcmp(s, "2") == 0) return 2;
+  if (strcmp(s, "xlarge") == 0 || strcmp(s, "3") == 0) return 3;
+  return 1;
+}
+
+const char *config_ticker_size_name(int size) {
+  static const char *const names[] = {"small", "medium", "large", "xlarge"};
+  return (size >= 0 && size <= 3) ? names[size] : "medium";
 }
 
 static int in_set(int v, const int *set, int n) {
@@ -51,7 +93,7 @@ void config_clamp(config_t *c) {
   static const int countdowns[] = {5, 10, 15, 20, 30};
   static const int limits[] = {1, 2, 3, 5};
   clean_inplace(c->scan_root);
-  clean_inplace(c->ticker_msg);
+  for (int i = 0; i < 3; i++) clean_inplace(c->ticker_text[i]);
   clean_inplace(c->wifi_ssid);
   clean_inplace(c->wifi_pass);
   clean_inplace(c->ambient_folder);
@@ -60,8 +102,18 @@ void config_clamp(config_t *c) {
   if (!in_set(c->countdown_sec, countdowns, 5)) c->countdown_sec = 10;
   if (!in_set(c->songs_per_singer, limits, 4)) c->songs_per_singer = 5;
   c->ticker_enabled = c->ticker_enabled ? 1 : 0;
-  if (c->ticker_count < 2) c->ticker_count = 2;
+  c->ticker_upcoming = c->ticker_upcoming ? 1 : 0;
+  if (c->ticker_count < 1) c->ticker_count = 1;
   if (c->ticker_count > 5) c->ticker_count = 5;
+  config_normalize_hex_color(c->ticker_upcoming_color, "#FFFFFF");
+  for (int i = 0; i < 3; i++) {
+    c->ticker_text_on[i] = c->ticker_text_on[i] ? 1 : 0;
+    config_normalize_hex_color(c->ticker_text_color[i], i == 0 ? "#FFD400" : "#FFFFFF");
+  }
+  config_normalize_hex_color(c->ticker_bg, "#000000");
+  if (c->ticker_size < 0 || c->ticker_size > 3) c->ticker_size = 1;
+  if (c->ticker_speed < 1) c->ticker_speed = 1;
+  if (c->ticker_speed > 10) c->ticker_speed = 10;
   c->upcoming_notice = c->upcoming_notice ? 1 : 0;
   c->show_qr_playing = c->show_qr_playing ? 1 : 0;
   if (c->av_offset_ms < -200) c->av_offset_ms = -200;
@@ -94,6 +146,8 @@ int config_load_file(config_t *c, const char *path) {
   FILE *f = fopen(path, "r");
   if (!f) return -1;
   char line[1024];
+  char legacy_msg[256] = "";
+  int seen_text1 = 0;
   while (fgets(line, sizeof line, f)) {
     strip_eol(line);
     char *eq = strchr(line, '=');
@@ -106,8 +160,22 @@ int config_load_file(config_t *c, const char *path) {
     else if (strcmp(k, "countdown_sec") == 0) c->countdown_sec = atoi(v);
     else if (strcmp(k, "songs_per_singer") == 0) c->songs_per_singer = atoi(v);
     else if (strcmp(k, "ticker_enabled") == 0) c->ticker_enabled = atoi(v);
+    else if (strcmp(k, "ticker_upcoming") == 0) c->ticker_upcoming = atoi(v);
     else if (strcmp(k, "ticker_count") == 0) c->ticker_count = atoi(v);
-    else if (strcmp(k, "ticker_msg") == 0) copy_clean(c->ticker_msg, sizeof c->ticker_msg, v);
+    else if (strcmp(k, "ticker_upcoming_color") == 0) copy_clean(c->ticker_upcoming_color, sizeof c->ticker_upcoming_color, v);
+    else if (strcmp(k, "ticker_text1_on") == 0) { c->ticker_text_on[0] = atoi(v); seen_text1 = 1; }
+    else if (strcmp(k, "ticker_text2_on") == 0) c->ticker_text_on[1] = atoi(v);
+    else if (strcmp(k, "ticker_text3_on") == 0) c->ticker_text_on[2] = atoi(v);
+    else if (strcmp(k, "ticker_text1") == 0) { copy_clean(c->ticker_text[0], sizeof c->ticker_text[0], v); seen_text1 = 1; }
+    else if (strcmp(k, "ticker_text2") == 0) copy_clean(c->ticker_text[1], sizeof c->ticker_text[1], v);
+    else if (strcmp(k, "ticker_text3") == 0) copy_clean(c->ticker_text[2], sizeof c->ticker_text[2], v);
+    else if (strcmp(k, "ticker_text1_color") == 0) copy_clean(c->ticker_text_color[0], sizeof c->ticker_text_color[0], v);
+    else if (strcmp(k, "ticker_text2_color") == 0) copy_clean(c->ticker_text_color[1], sizeof c->ticker_text_color[1], v);
+    else if (strcmp(k, "ticker_text3_color") == 0) copy_clean(c->ticker_text_color[2], sizeof c->ticker_text_color[2], v);
+    else if (strcmp(k, "ticker_bg") == 0) copy_clean(c->ticker_bg, sizeof c->ticker_bg, v);
+    else if (strcmp(k, "ticker_size") == 0) c->ticker_size = config_parse_ticker_size(v);
+    else if (strcmp(k, "ticker_speed") == 0) c->ticker_speed = atoi(v);
+    else if (strcmp(k, "ticker_msg") == 0) copy_clean(legacy_msg, sizeof legacy_msg, v);
     else if (strcmp(k, "upcoming_notice") == 0) c->upcoming_notice = atoi(v);
     else if (strcmp(k, "show_qr_playing") == 0) c->show_qr_playing = atoi(v);
     else if (strcmp(k, "av_offset_ms") == 0) c->av_offset_ms = atoi(v);
@@ -122,6 +190,10 @@ int config_load_file(config_t *c, const char *path) {
     else if (strcmp(k, "ambient_folder") == 0) copy_clean(c->ambient_folder, sizeof c->ambient_folder, v);
   }
   fclose(f);
+  if (!seen_text1 && legacy_msg[0]) {
+    snprintf(c->ticker_text[0], sizeof c->ticker_text[0], "%s", legacy_msg);
+    c->ticker_text_on[0] = 1;
+  }
   config_clamp(c);
   return 0;
 }
@@ -139,8 +211,17 @@ int config_save_file(const config_t *c, const char *path) {
   fprintf(f, "countdown_sec=%d\n", copy.countdown_sec);
   fprintf(f, "songs_per_singer=%d\n", copy.songs_per_singer);
   fprintf(f, "ticker_enabled=%d\n", copy.ticker_enabled);
+  fprintf(f, "ticker_upcoming=%d\n", copy.ticker_upcoming);
   fprintf(f, "ticker_count=%d\n", copy.ticker_count);
-  fprintf(f, "ticker_msg=%s\n", copy.ticker_msg);
+  fprintf(f, "ticker_upcoming_color=%s\n", copy.ticker_upcoming_color);
+  for (int i = 0; i < 3; i++) {
+    fprintf(f, "ticker_text%d_on=%d\n", i + 1, copy.ticker_text_on[i]);
+    fprintf(f, "ticker_text%d=%s\n", i + 1, copy.ticker_text[i]);
+    fprintf(f, "ticker_text%d_color=%s\n", i + 1, copy.ticker_text_color[i]);
+  }
+  fprintf(f, "ticker_bg=%s\n", copy.ticker_bg);
+  fprintf(f, "ticker_size=%s\n", config_ticker_size_name(copy.ticker_size));
+  fprintf(f, "ticker_speed=%d\n", copy.ticker_speed);
   fprintf(f, "upcoming_notice=%d\n", copy.upcoming_notice);
   fprintf(f, "show_qr_playing=%d\n", copy.show_qr_playing);
   fprintf(f, "av_offset_ms=%d\n", copy.av_offset_ms);
