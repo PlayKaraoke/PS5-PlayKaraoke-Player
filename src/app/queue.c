@@ -41,11 +41,16 @@ queue_result_t queue_add_for(queue_t *q, const char *singer_name, const char *cl
 
 queue_result_t queue_add_full(queue_t *q, const char *singer_name, const char *client, const char *path,
                               const songinfo_t *info) {
+  return queue_add_opts(q, singer_name, client, path, info, 0, 0);
+}
+
+queue_result_t queue_add_opts(queue_t *q, const char *singer_name, const char *client, const char *path,
+                              const songinfo_t *info, int max_songs, int admin_override) {
   if (!client) client = "";
   singer_t *s = client[0] ? queue_singer_for_client(q, client) : NULL;
   if (!s) {
     s = find_singer(q, singer_name);
-    if (s && strcmp(s->client, client) != 0) return QUEUE_ERR_NAME_TAKEN;
+    if (s && !admin_override && strcmp(s->client, client) != 0) return QUEUE_ERR_NAME_TAKEN;
   }
   if (!s) {
     if (q->count == QUEUE_MAX_SINGERS) return QUEUE_ERR_TOO_MANY_SINGERS;
@@ -63,7 +68,11 @@ queue_result_t queue_add_full(queue_t *q, const char *singer_name, const char *c
     s->capacity = capacity;
     if (q->current < 0) q->current = q->count - 1;
   }
-  if (s->count == s->capacity) return QUEUE_ERR_SINGER_FULL;
+  int host = strcasecmp(s->name, QUEUE_HOST_NAME) == 0;
+  int limit = (!host && max_songs > 0 && max_songs < s->capacity) ? max_songs : s->capacity;
+  for (int j = 0; j < s->count; j++)
+    if (strcmp(s->songs[j].path, path) == 0) return QUEUE_ERR_DUPLICATE;
+  if (s->count >= limit) return QUEUE_ERR_SINGER_FULL;
 
   qsong_t *song = &s->songs[s->count++];
   memset(song, 0, sizeof *song);
@@ -104,7 +113,7 @@ qsong_t *queue_current(queue_t *q, singer_t **singer) {
   if (q->current < 0 || q->current >= q->count) q->current = 0;
   for (int n = 0; n < q->count; n++) {
     int i = (q->current + n) % q->count;
-    if (q->singers[i].count > 0) {
+    if (!q->singers[i].away && q->singers[i].count > 0) {
       q->current = i;
       if (singer) *singer = &q->singers[i];
       return &q->singers[i].songs[0];
@@ -141,7 +150,7 @@ int queue_upcoming(queue_t *q, singer_t **singers, qsong_t **songs, int max) {
   int found = 0;
   for (int n = 1; n < q->count && found < max; n++) {
     singer_t *s = &q->singers[(q->current + n) % q->count];
-    if (s->count == 0) continue;
+    if (s->away || s->count == 0) continue;
     singers[found] = s;
     songs[found] = &s->songs[0];
     found++;
@@ -208,4 +217,54 @@ void queue_remove_singer(queue_t *q, int singer_index) {
   else if (singer_index < q->current) q->current--;
   else if (q->current >= q->count) q->current = 0;
   q->version++;
+}
+
+int queue_singer_index_by_id(const queue_t *q, int singer_id) {
+  for (int i = 0; i < q->count; i++)
+    if (q->singers[i].id == singer_id) return i;
+  return -1;
+}
+
+qsong_t *queue_find_song(queue_t *q, int song_id, int *singer_index, int *song_index) {
+  for (int i = 0; i < q->count; i++) {
+    for (int j = 0; j < q->singers[i].count; j++) {
+      if (q->singers[i].songs[j].id != song_id) continue;
+      if (singer_index) *singer_index = i;
+      if (song_index) *song_index = j;
+      return &q->singers[i].songs[j];
+    }
+  }
+  return NULL;
+}
+
+int queue_set_away(queue_t *q, int singer_id, int away) {
+  int idx = queue_singer_index_by_id(q, singer_id);
+  if (idx < 0) return -1;
+  q->singers[idx].away = away ? 1 : 0;
+  q->version++;
+  return 0;
+}
+
+int queue_move_singer_rot(queue_t *q, int from_rot, int to_rot, int lock_first) {
+  if (q->count < 2) return -1;
+  if (from_rot < 0 || from_rot >= q->count || to_rot < 0 || to_rot >= q->count) return -1;
+  if (lock_first && (from_rot == 0 || to_rot == 0)) return -1;
+  if (from_rot == to_rot) return 0;
+
+  /* Normaliza para a ordem rotacionada exibida (0 = current) e desloca. */
+  int start = (q->current >= 0 && q->current < q->count) ? q->current : 0;
+  singer_t tmp[QUEUE_MAX_SINGERS];
+  for (int k = 0; k < q->count; k++) tmp[k] = q->singers[(start + k) % q->count];
+
+  singer_t moved = tmp[from_rot];
+  if (to_rot > from_rot)
+    memmove(&tmp[from_rot], &tmp[from_rot + 1], (size_t)(to_rot - from_rot) * sizeof tmp[0]);
+  else
+    memmove(&tmp[to_rot + 1], &tmp[to_rot], (size_t)(from_rot - to_rot) * sizeof tmp[0]);
+  tmp[to_rot] = moved;
+
+  memcpy(q->singers, tmp, (size_t)q->count * sizeof tmp[0]);
+  q->current = 0;
+  q->version++;
+  return 0;
 }

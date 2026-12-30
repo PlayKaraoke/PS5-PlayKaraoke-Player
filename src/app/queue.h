@@ -31,6 +31,7 @@ typedef struct singer {
   int id;
   char name[64];
   char client[48]; /* ID do celular do cantor ("" = o dono, pelo DualSense) */
+  int away;        /* 1 = ausente (pulado sem apagar as músicas) */
   qsong_t *songs; /* alocado com a capacidade do cantor */
   int count, capacity;
 } singer_t;
@@ -50,6 +51,7 @@ typedef enum {
   QUEUE_ERR_MEMORY = -3,
   QUEUE_ERR_NAME_TAKEN = -4,  /* outro celular já usa esse nome */
   QUEUE_ERR_NOT_ALLOWED = -5, /* a música é de outro cantor */
+  QUEUE_ERR_DUPLICATE = -6,   /* cantor já tem essa música na fila */
 } queue_result_t;
 
 void queue_init(queue_t *q);
@@ -67,6 +69,21 @@ queue_result_t queue_add_for(queue_t *q, const char *singer_name, const char *cl
  * que não tem nome de arquivo para ler). `info` NULL = lê do nome. */
 queue_result_t queue_add_full(queue_t *q, const char *singer_name, const char *client, const char *path,
                               const songinfo_t *info);
+
+/* Igual, com limite configurável (`max_songs <= 0` usa a capacidade do cantor)
+ * e `admin_override != 0` para o Admin pedir em nome de cantor já existente. */
+queue_result_t queue_add_opts(queue_t *q, const char *singer_name, const char *client, const char *path,
+                              const songinfo_t *info, int max_songs, int admin_override);
+
+/* Marca/desmarca cantor como ausente (pulado sem apagar músicas). 0 = ok. */
+int queue_set_away(queue_t *q, int singer_id, int away);
+
+/* Reordena cantores pelos índices rotacionados (0 = da vez). Com `lock_first`,
+ * recusa mexer na posição 0; sem `lock_first`, mover para 0 passa a vez. */
+int queue_move_singer_rot(queue_t *q, int from_rot, int to_rot, int lock_first);
+
+int queue_singer_index_by_id(const queue_t *q, int singer_id);
+qsong_t *queue_find_song(queue_t *q, int song_id, int *singer_index, int *song_index);
 
 /* Cantor do celular `client`, ou NULL. */
 singer_t *queue_singer_for_client(queue_t *q, const char *client);
