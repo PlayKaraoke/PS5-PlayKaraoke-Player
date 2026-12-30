@@ -9,13 +9,20 @@
 #pragma once
 
 #include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #define LIBRARY_MAX_RESULTS 100
 
+typedef struct lib_entry {
+  uint32_t path_off;
+  uint32_t text_off;
+} lib_entry_t;
+
 typedef struct library {
   pthread_mutex_t lock;
-  char **paths;  /* caminho completo de cada música */
-  char **texts;  /* texto de busca (minúsculas, sem acento) */
+  lib_entry_t *entries; /* já em ordem alfabética (artista, título) */
+  char *blob;           /* strings contíguas: evita centenas de milhares de mallocs */
   int count;
 
   /* varredura em segundo plano */

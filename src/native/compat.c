@@ -104,6 +104,25 @@ char *strcasestr(const char *haystack, const char *needle) {
   return NULL;
 }
 
+/* Mantém strdup/strndup no alocador mmap do app (app_cpp_runtime.cpp), evitando
+ * o heap interno de 16 MiB da libSceLibcInternal e vazamentos ao chamar free(). */
+char *strdup(const char *s) {
+  size_t n = strlen(s) + 1;
+  char *copy = malloc(n);
+  if (copy) memcpy(copy, s, n);
+  return copy;
+}
+
+char *strndup(const char *s, size_t max) {
+  size_t n = 0;
+  while (n < max && s[n]) n++;
+  char *copy = malloc(n + 1);
+  if (!copy) return NULL;
+  memcpy(copy, s, n);
+  copy[n] = '\0';
+  return copy;
+}
+
 void arc4random_buf(void *buf, size_t nbytes) {
   unsigned char *p = buf;
   uint32_t s = (uint32_t)time(NULL) ^ (uint32_t)(uintptr_t)buf;

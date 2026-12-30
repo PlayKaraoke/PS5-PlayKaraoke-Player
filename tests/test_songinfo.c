@@ -19,6 +19,15 @@ int main(void) {
   check("Artista 2000 - Musica.zip", "", "Artista 2000", "Musica");
   check("ZOOM 1234 - Artista - Música Ção.zip", "ZOOM 1234", "Artista", "Música Ção");
   check("KVD-12345 - A-ha - Take On Me.mp4", "KVD-12345", "A-ha", "Take On Me");
+  check("BKD-29758-1 - Miley Cyrus - You.zip", "BKD-29758-1", "Miley Cyrus", "You");
+  check("SY1697-08 - Alessia Cara - Scars.zip", "SY1697-08", "Alessia Cara", "Scars");
+  check("PY-01882 - Lambert, Miranda - Roots.zip", "PY-01882", "Lambert, Miranda", "Roots");
+  check("SBIAA-0012A - Artist - Title.zip", "SBIAA-0012A", "Artist", "Title");
+  check("EJBv_0042 - Artist - Title.mp4", "EJBv_0042", "Artist", "Title");
+  check("SC-123 - Only Title.zip", "SC-123", "", "Only Title");
+  check("ABCDEFGHI-12 - Too Long - Not Code.zip", "", "ABCDEFGHI-12", "Too Long - Not Code");
+  check("A-1 - One Digit - Not Code.zip", "", "A-1", "One Digit - Not Code");
+  check("12345 - Numeric - Not Code.zip", "", "12345", "Numeric - Not Code");
   printf("%d falha(s)\n", fails);
   return fails != 0;
 }

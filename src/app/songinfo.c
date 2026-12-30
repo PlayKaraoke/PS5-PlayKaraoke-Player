@@ -3,32 +3,81 @@
 #include "songinfo.h"
 
 #include <ctype.h>
-#include <regex.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
 #define MAX_PARTS 8
 
-/* Prefixos de código das produtoras conhecidas (mesma lista do web player).
- *   SC = Sound Choice · PLK/PLKM = PlayKaraoke · EJBg/EJBv = Essential Jam Box
- *   KV/KVD = Karaoke Version · ZOOM = Zoom · RAF = RAF Electronics
- *   SF = Sunfly · STG = Stingray · SBI = SBI */
-static const char KNOWN_CODE[] =
-  "^(SC|PLKM?|EJB[GV]|KVD?|ZOOM|RAF|SF|STG|SBI)[A-Z]{0,4}[-_ ]?[0-9]{1,7}([-_ ][0-9]{1,4})?[A-Z]?$";
-/* Produtoras não listadas: letras curtas + números, faixa opcional. */
-static const char GENERIC_CODE[] = "^[A-Za-z]{1,8}-?[0-9]{2,8}(-[0-9]{1,4})?$";
-
-static int matches(const char *pattern, int flags, const char *s) {
-  regex_t re;
-  if (regcomp(&re, pattern, REG_EXTENDED | REG_NOSUB | flags) != 0) return 0;
-  int ok = regexec(&re, s, 0, NULL, 0) == 0;
-  regfree(&re);
-  return ok;
+static int is_ascii_alpha(char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 }
 
-static int is_known_code(const char *s) { return matches(KNOWN_CODE, REG_ICASE, s); }
-static int looks_like_code(const char *s) { return is_known_code(s) || matches(GENERIC_CODE, 0, s); }
+static int is_ascii_digit(char c) {
+  return c >= '0' && c <= '9';
+}
+
+static int is_code_sep(char c) {
+  return c == '-' || c == '_' || c == ' ';
+}
+
+/* Prefixos de código das produtoras conhecidas (mesma lista do web player):
+ * ^(SC|PLKM?|EJB[GV]|KVD?|ZOOM|RAF|SF|STG|SBI)[A-Z]{0,4}[-_ ]?[0-9]{1,7}([-_ ][0-9]{1,4})?[A-Z]?$
+ * Sem regcomp/regfree por música para não travar nem fragmentar o heap em 200k+ arquivos. */
+static int is_known_code(const char *s) {
+  static const char *const PREFIXES[] = {
+    "PLKM", "EJBG", "EJBV", "ZOOM", "PLK", "KVD", "RAF", "STG", "SBI", "SC", "KV", "SF"
+  };
+  const char *p = NULL;
+  for (size_t i = 0; i < sizeof PREFIXES / sizeof PREFIXES[0]; i++) {
+    size_t len = strlen(PREFIXES[i]);
+    if (strncasecmp(s, PREFIXES[i], len) == 0) {
+      p = s + len;
+      break;
+    }
+  }
+  if (!p) return 0;
+
+  int extra = 0;
+  while (extra < 4 && is_ascii_alpha(*p)) { p++; extra++; }
+  if (is_code_sep(*p)) p++;
+
+  int d1 = 0;
+  while (d1 < 7 && is_ascii_digit(*p)) { p++; d1++; }
+  if (d1 < 1) return 0;
+
+  if (is_code_sep(*p)) {
+    p++;
+    int d2 = 0;
+    while (d2 < 4 && is_ascii_digit(*p)) { p++; d2++; }
+    if (d2 < 1) return 0;
+  }
+  if (is_ascii_alpha(*p)) p++;
+  return *p == '\0';
+}
+
+/* Produtoras não listadas: ^[A-Za-z]{1,8}-?[0-9]{2,8}(-[0-9]{1,4})?$ */
+static int is_generic_code(const char *s) {
+  const char *p = s;
+  int letters = 0;
+  while (letters < 8 && is_ascii_alpha(*p)) { p++; letters++; }
+  if (letters < 1) return 0;
+  if (*p == '-') p++;
+
+  int d1 = 0;
+  while (d1 < 8 && is_ascii_digit(*p)) { p++; d1++; }
+  if (d1 < 2) return 0;
+
+  if (*p == '-') {
+    p++;
+    int d2 = 0;
+    while (d2 < 4 && is_ascii_digit(*p)) { p++; d2++; }
+    if (d2 < 1) return 0;
+  }
+  return *p == '\0';
+}
+
+static int looks_like_code(const char *s) { return is_known_code(s) || is_generic_code(s); }
 
 static void trim(char *s) {
   size_t len = strlen(s);

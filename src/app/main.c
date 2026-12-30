@@ -1154,6 +1154,7 @@ int main(void) {
     SDL_Quit();
     return 1;
   }
+  mkdir("/data/playkaraoke", 0755);
   mkdir(CACHE_DIR, 0755);
   mkdir(SONGS_DIR, 0755);
   osd_init(&a->osd, &a->ui);
@@ -1183,6 +1184,7 @@ int main(void) {
 
   Uint32 last_draw = 0;
   int dirty = 1;
+  int was_scanning = a->library.scanning;
   while (a->state != ST_EXIT) {
     if (a->state == ST_PLAYING) {
       play_current(a);
@@ -1249,8 +1251,11 @@ int main(void) {
 
     /* Contagem, avisos e a atualização da biblioteca mudam sozinhos:
      * redesenha a cada 250 ms enquanto houver algo assim na tela. */
+    int now_scanning = a->library.scanning;
+    if (was_scanning && !now_scanning) dirty = 1;
+    was_scanning = now_scanning;
     int animating = a->state == ST_COUNTDOWN || toast_visible(a) || a->toast[0] ||
-                    (a->state == ST_SEARCH && a->library.scanning) ||
+                    ((a->state == ST_IDLE || a->state == ST_SEARCH) && now_scanning) ||
                     (a->state == ST_QUEUE && queue_view_has_toast(&a->queue_view));
     if (animating && SDL_GetTicks() - last_draw >= 250) {
       dirty = 1;
