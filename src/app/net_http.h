@@ -17,7 +17,9 @@ int net_http_request(const char *method, const char *url, const char *const *hea
                      size_t max_bytes, int timeout_sec, int *cancel);
 
 /* Baixa URL diretamente para arquivo em disco com progresso e cancelamento.
+ * Se `known_size > 0`, baixa em blocos HTTP Range de 4 MB (evita throttle do YouTube).
  * Devolve 0 em HTTP 2xx, -2 se cancelado, -1 em erro de rede/HTTP/disco. */
 int net_http_download_file(const char *url, const char *const *headers, const char *dst_path,
+                           uint64_t known_size,
                            int (*progress_cb)(void *ctx, uint64_t got, uint64_t total),
                            void *ctx, int *cancel, long *http_status);

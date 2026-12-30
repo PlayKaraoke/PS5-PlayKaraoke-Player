@@ -28,8 +28,15 @@
   input[type=search], input[type=text], input[type=password], select {
     width: 100%; font-size: 16px; padding: 13px 14px; border-radius: 12px;
     border: 1px solid var(--line); background: var(--field); color: var(--text); outline: none; }
+  input[type=search]::-webkit-search-cancel-button { -webkit-appearance: none; }
   input:focus, select:focus { border-color: var(--accent); }
   .row-search { display: flex; gap: 8px; }
+  .search-wrap { position: relative; flex: 1; display: flex; align-items: center; }
+  .search-wrap input { padding-right: 38px; }
+  .clear-x { position: absolute; right: 7px; width: 26px; height: 26px; border: 0; border-radius: 50%;
+    background: var(--panel-2); color: var(--text-2); font-size: 13px; font-weight: 800; line-height: 1;
+    display: flex; align-items: center; justify-content: center; padding: 0; }
+  .yt-thumb { width: 80px; height: 45px; border-radius: 8px; object-fit: cover; background: var(--field); flex-shrink: 0; }
   button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
   .btn { border: 0; border-radius: 12px; padding: 13px 16px; font-weight: 700; font-size: 15px;
     background: var(--grad); color: #fff; }
@@ -56,6 +63,7 @@
   .tag.away { background: rgba(236, 194, 135, .18); color: var(--warn); }
   .tag.now { background: var(--brand-2); color: #fff; }
   .tag.yt { background: var(--brand-2); color: #fff; }
+  .tag.ver { background: rgba(139, 92, 246, .22); color: var(--accent); }
   .seg { display: flex; gap: 6px; margin-bottom: 10px; background: var(--field); border: 1px solid var(--line);
     border-radius: 12px; padding: 4px; }
   .seg button { flex: 1; border: 0; background: none; color: var(--text-2); font-weight: 700; font-size: 14px;
@@ -186,19 +194,13 @@
   <!-- Aba: buscar -->
   <section id="tab-search">
     <h2 data-i18n="searchTitle"></h2>
-    <div id="src-toggle" class="seg hidden">
-      <button type="button" class="on" data-src="hd" data-i18n="srcHd"></button>
-      <button type="button" class="yt" data-src="yt">YouTube</button>
-    </div>
     <form id="search-form" class="row-search">
-      <input id="q" type="search" data-i18n-ph="searchPh" enterkeyhint="search" autocomplete="off">
+      <div class="search-wrap">
+        <input id="q" type="search" data-i18n-ph="searchPh" enterkeyhint="search" autocomplete="off">
+        <button id="q-clear" type="button" class="clear-x hidden" aria-label="Clear">✕</button>
+      </div>
       <button class="btn" data-i18n="searchBtn"></button>
     </form>
-    <div id="filters" class="chips">
-      <button class="chip on" data-filter="0" data-i18n="fAll"></button>
-      <button class="chip" data-filter="1" data-i18n="fCdg"></button>
-      <button class="chip" data-filter="2" data-i18n="fMp4"></button>
-    </div>
     <p id="search-msg" class="muted"></p>
     <ul id="results" class="list"></ul>
   </section>
@@ -337,11 +339,7 @@
       </div>
       <div class="ctrl-row">
         <div><div class="lbl" data-i18n="admYtMode"></div><div class="sub" data-i18n="admYtSub"></div></div>
-        <select id="cfg-yt-mode" style="width:155px">
-          <option value="0" data-i18n="admYtOff"></option>
-          <option value="1" data-i18n="admYtAdmin"></option>
-          <option value="2" data-i18n="admYtAll"></option>
-        </select>
+        <button class="switch" data-cfg-bool="youtube_mode"></button>
       </div>
     </div>
 
@@ -445,13 +443,14 @@
   </nav>
 </main>
 
-<!-- Sheet: confirmar pedido convidado -->
+<!-- Sheet: confirmar pedido ou escolher versão convidado -->
 <div id="toast" class="toast hidden"></div>
 <div id="sheet" class="sheet-bg hidden"><div class="sheet">
-  <div class="muted" data-i18n="confirmAsk"></div>
+  <div id="sheet-ask" class="muted" data-i18n="confirmAsk"></div>
   <div id="sheet-title" class="big"></div>
   <div id="sheet-artist" class="muted"></div>
-  <div class="actions">
+  <ul id="sheet-versions" class="list hidden" style="margin-top:12px"></ul>
+  <div id="sheet-actions" class="actions">
     <button id="sheet-cancel" class="btn ghost" data-i18n="cancel"></button>
     <button id="sheet-ok" class="btn" data-i18n="request"></button>
   </div>
@@ -471,7 +470,10 @@
       <button type="button" class="yt" data-adm-src="yt">YouTube</button>
     </div>
     <form id="adm-search-form" class="row-search">
-      <input id="adm-add-q" type="search" data-i18n-ph="searchPh" enterkeyhint="search" autocomplete="off">
+      <div class="search-wrap">
+        <input id="adm-add-q" type="search" data-i18n-ph="searchPh" enterkeyhint="search" autocomplete="off">
+        <button id="adm-q-clear" type="button" class="clear-x hidden" aria-label="Clear">✕</button>
+      </div>
       <button class="btn sm" data-i18n="searchBtn"></button>
     </form>
   </div>
@@ -612,8 +614,8 @@ const I18N = {
     downloadingTurn: (p) => `Downloading from YouTube… ${p}%`,
     admDownloadingSt: (p) => `DOWNLOADING (${p}%)`, admDownloadingTag: 'DOWNLOADING',
     cancelDlAsk: 'Cancel the YouTube download?',
-    admYtMode: 'YouTube search', admYtSub: 'Ad-free karaoke with key change & Bluetooth sync',
-    admYtOff: 'Off', admYtAdmin: 'Admin & TV', admYtAll: 'Everyone',
+    admYtMode: 'YouTube search', admYtSub: 'Enabled in Admin and TV only',
+    versions: (n) => `${n} versions`, chooseVersion: 'Choose a version:', backResults: '← Back to results',
   },
   pt: {
     tagline: 'Peça músicas para cantar na TV.', namePh: 'Seu nome', enter: 'Entrar', adminOpen: 'Acesso Admin',
@@ -660,8 +662,8 @@ const I18N = {
     downloadingTurn: (p) => `Baixando do YouTube… ${p}%`,
     admDownloadingSt: (p) => `BAIXANDO (${p}%)`, admDownloadingTag: 'BAIXANDO',
     cancelDlAsk: 'Cancelar o download do YouTube?',
-    admYtMode: 'Busca no YouTube', admYtSub: 'Karaokê sem anúncios, com ajuste de tom e Bluetooth',
-    admYtOff: 'Desligado', admYtAdmin: 'Só Admin e TV', admYtAll: 'Todos',
+    admYtMode: 'Busca no YouTube', admYtSub: 'Liberada somente no Admin e na TV',
+    versions: (n) => `${n} versões`, chooseVersion: 'Escolha uma versão:', backResults: '← Voltar aos resultados',
   },
 };
 
@@ -673,7 +675,6 @@ function applyLang() {
   document.documentElement.lang = lang === 'pt' ? 'pt-BR' : 'en';
   document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll('[data-i18n-ph]').forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
-  $('q').placeholder = searchSrc === 'yt' ? t('searchYtPh') : t('searchPh');
   $('adm-add-q').placeholder = admSearchSrc === 'yt' ? t('searchYtPh') : t('searchPh');
   document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('on', b.dataset.lang === lang));
   $('sound-toggle').textContent = soundOn ? '🔔' : '🔕';
@@ -697,8 +698,6 @@ let state = null;
 let adminState = null;
 let adminMode = false;
 let adminPin = sstore.get('pk_admin_pin') || '';
-let filter = 0;
-let searchSrc = 'hd';
 let admSearchSrc = 'hd';
 let pending = null;
 let alertedTurnKey = '';
@@ -826,74 +825,32 @@ $('atab-btn-stage').onclick = () => setAdminTab('stage');
 $('atab-btn-queue').onclick = () => setAdminTab('queue');
 $('atab-btn-party').onclick = () => setAdminTab('party');
 
-/* ---------- Busca convidado (debounce no HD; submit no YouTube) ---------- */
-function setSearchSrc(src) {
-  if (searchSrc === src) return;
-  searchSrc = src;
-  clearTimeout(searchTimer);
-  if (searchAbort) { searchAbort.abort(); searchAbort = null; }
-  document.querySelectorAll('[data-src]').forEach((b) => b.classList.toggle('on', b.dataset.src === src));
-  $('filters').classList.toggle('hidden', src === 'yt');
-  $('q').placeholder = src === 'yt' ? t('searchYtPh') : t('searchPh');
-  $('results').innerHTML = '';
-  if (src === 'yt') {
-    $('search-msg').textContent = $('q').value.trim() ? '' : t('ytHint');
-    if ($('q').value.trim()) search();
-  } else {
-    search();
-  }
+/* ---------- Busca convidado (HD agrupado por música + botão X de limpar) ---------- */
+function syncClearBtn(inputId, btnId) {
+  $(btnId).classList.toggle('hidden', !$(inputId).value);
 }
-document.querySelectorAll('[data-src]').forEach((b) => { b.onclick = () => setSearchSrc(b.dataset.src); });
-document.querySelectorAll('[data-filter]').forEach((chip) => {
-  chip.onclick = () => {
-    filter = Number(chip.dataset.filter);
-    document.querySelectorAll('[data-filter]').forEach((c) => c.classList.toggle('on', c === chip));
-    search();
-  };
-});
 $('search-form').onsubmit = (e) => { e.preventDefault(); $('q').blur(); clearTimeout(searchTimer); search(); };
 $('q').addEventListener('input', () => {
-  if (searchSrc === 'yt') return;
+  syncClearBtn('q', 'q-clear');
   clearTimeout(searchTimer);
   searchTimer = setTimeout(search, 250);
 });
+$('q-clear').onclick = () => {
+  $('q').value = '';
+  syncClearBtn('q', 'q-clear');
+  clearTimeout(searchTimer);
+  search();
+  $('q').focus();
+};
 
 async function search() {
   if (searchAbort) searchAbort.abort();
   searchAbort = new AbortController();
   const q = $('q').value.trim();
   const list = $('results');
-  if (searchSrc === 'yt') {
-    if (!q) { list.innerHTML = ''; $('search-msg').textContent = t('ytHint'); return; }
-    $('search-msg').textContent = t('searching');
-    try {
-      const res = await fetch('/api/yt/search?' + new URLSearchParams({ q }), { cache: 'no-store', signal: searchAbort.signal });
-      const body = await res.json();
-      list.innerHTML = '';
-      if (!res.ok || body.error) { $('search-msg').textContent = body.error || t('searchFail'); return; }
-      const results = body.results || [];
-      $('search-msg').textContent = results.length === 0 ? t('nothing') : '';
-      for (const song of results) {
-        const li = document.createElement('li');
-        li.className = 'item';
-        const info = document.createElement('div');
-        info.className = 'info';
-        const title = document.createElement('div'); title.className = 't'; title.textContent = song.title;
-        const a = document.createElement('div'); a.className = 'a'; a.textContent = [song.artist, song.duration].filter(Boolean).join(' · ');
-        info.append(title, a);
-        const tag = document.createElement('span'); tag.className = 'tag yt'; tag.textContent = 'YOUTUBE';
-        li.append(info, tag);
-        li.onclick = () => confirmSong(song);
-        list.append(li);
-      }
-    } catch (e) {
-      if (e.name !== 'AbortError') $('search-msg').textContent = t('searchFail');
-    }
-    return;
-  }
   $('search-msg').textContent = t('searching');
   try {
-    const res = await fetch('/api/search?' + new URLSearchParams({ q, f: filter }), { cache: 'no-store', signal: searchAbort.signal });
+    const res = await fetch('/api/search?' + new URLSearchParams({ q, f: 0 }), { cache: 'no-store', signal: searchAbort.signal });
     const body = await res.json();
     list.innerHTML = '';
     if (body.error) { $('search-msg').textContent = body.error; return; }
@@ -906,9 +863,18 @@ async function search() {
       const info = document.createElement('div');
       info.className = 'info';
       const title = document.createElement('div'); title.className = 't'; title.textContent = song.title;
-      const a = document.createElement('div'); a.className = 'a'; a.textContent = [song.artist, song.code].filter(Boolean).join(' · ');
+      const multi = song.versions && song.versions.length > 1;
+      const a = document.createElement('div'); a.className = 'a';
+      a.textContent = multi ? (song.artist || '') : [song.artist, song.code].filter(Boolean).join(' · ');
       info.append(title, a);
-      const tag = document.createElement('span'); tag.className = 'tag' + (song.format === 'YOUTUBE' ? ' yt' : ''); tag.textContent = song.format;
+      const tag = document.createElement('span');
+      if (multi) {
+        tag.className = 'tag ver';
+        tag.textContent = t('versions')(song.count || song.versions.length);
+      } else {
+        tag.className = 'tag';
+        tag.textContent = song.format;
+      }
       li.append(info, tag);
       li.onclick = () => confirmSong(song);
       list.append(li);
@@ -918,23 +884,45 @@ async function search() {
   }
 }
 
+async function requestGuestPath(path, title) {
+  $('sheet').classList.add('hidden');
+  try {
+    await api('POST', '/api/queue', { name: myName, path });
+    toast(t('requested') + title);
+    schedulePoll(0);
+  } catch (e) { toast(e.message, true); }
+}
+
 function confirmSong(song) {
   pending = song;
+  const multi = song.versions && song.versions.length > 1;
+  $('sheet-ask').textContent = multi ? t('chooseVersion') : t('confirmAsk');
   $('sheet-title').textContent = song.title;
-  $('sheet-artist').textContent = [song.artist, song.duration || song.code, song.format].filter(Boolean).join(' · ');
+  $('sheet-artist').textContent = multi
+    ? (song.artist || '')
+    : [song.artist, song.code, song.format].filter(Boolean).join(' · ');
+  const vlist = $('sheet-versions');
+  vlist.innerHTML = '';
+  vlist.classList.toggle('hidden', !multi);
+  $('sheet-ok').classList.toggle('hidden', multi);
+  if (multi) {
+    for (const v of song.versions) {
+      const li = document.createElement('li'); li.className = 'item';
+      const inf = document.createElement('div'); inf.className = 'info';
+      const lbl = document.createElement('div'); lbl.className = 't'; lbl.textContent = v.label || v.code || v.format;
+      inf.append(lbl);
+      const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = v.format;
+      li.append(inf, tag);
+      li.onclick = () => requestGuestPath(v.path, song.title);
+      vlist.append(li);
+    }
+  }
   $('sheet').classList.remove('hidden');
 }
 $('sheet-cancel').onclick = () => $('sheet').classList.add('hidden');
 $('sheet').onclick = (e) => { if (e.target === $('sheet')) $('sheet').classList.add('hidden'); };
-$('sheet-ok').onclick = async () => {
-  const song = pending;
-  $('sheet').classList.add('hidden');
-  if (!song) return;
-  try {
-    await api('POST', '/api/queue', { name: myName, path: song.path });
-    toast(t('requested') + song.title);
-    schedulePoll(0);
-  } catch (e) { toast(e.message, true); }
+$('sheet-ok').onclick = () => {
+  if (pending) requestGuestPath(pending.path, pending.title);
 };
 
 /* ---------- Render Convidado ---------- */
@@ -957,10 +945,6 @@ function songsBeforeMe() {
 
 function render() {
   if (!state || adminMode) return;
-  const ytGuest = !!state.yt_guest;
-  $('src-toggle').classList.toggle('hidden', !ytGuest);
-  if (!ytGuest && searchSrc === 'yt') setSearchSrc('hd');
-
   const me = mySinger();
   const singingNow = !!(state.mode === 'playing' && state.now && state.now.c === myTag);
   const downloadingNow = !!(state.mode === 'downloading' && state.now && state.now.c === myTag);
@@ -1099,7 +1083,7 @@ function renderAdmin() {
   const activeStage = playing || downloading;
   const cd = s.mode === 'countdown';
   const firstActive = s.rotation.find((x) => !x.away && x.songs.length > 0);
-  const ytAdmin = (cfg.youtube_mode ?? 2) >= 1;
+  const ytAdmin = (cfg.youtube_mode ?? 1) >= 1;
   $('adm-src-toggle').classList.toggle('hidden', !ytAdmin);
   if (!ytAdmin && admSearchSrc === 'yt') setAdmSearchSrc('hd');
 
@@ -1209,7 +1193,6 @@ function renderAdmin() {
   });
   if (document.activeElement !== $('cfg-countdown')) $('cfg-countdown').value = String(cfg.countdown_sec || 10);
   if (document.activeElement !== $('cfg-limit')) $('cfg-limit').value = String(cfg.songs_per_singer || 5);
-  if (document.activeElement !== $('cfg-yt-mode')) $('cfg-yt-mode').value = String(cfg.youtube_mode ?? 2);
   if (document.activeElement !== $('cfg-ticker-count')) $('cfg-ticker-count').value = String(cfg.ticker_count || 3);
   if (document.activeElement !== $('cfg-ticker-size')) $('cfg-ticker-size').value = cfg.ticker_size || 'medium';
   const colPairs = [
@@ -1316,7 +1299,6 @@ document.querySelectorAll('[data-cfg-bool]').forEach((b) => {
 });
 $('cfg-countdown').onchange = (e) => admAct('/api/admin/config', { k: 'countdown_sec', v: e.target.value });
 $('cfg-limit').onchange = (e) => admAct('/api/admin/config', { k: 'songs_per_singer', v: e.target.value });
-$('cfg-yt-mode').onchange = (e) => admAct('/api/admin/config', { k: 'youtube_mode', v: e.target.value });
 $('cfg-ticker-count').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_count', v: e.target.value });
 $('cfg-ticker-size').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_size', v: e.target.value });
 $('cfg-ticker-up-col').onchange = (e) => admAct('/api/admin/config', { k: 'ticker_upcoming_color', v: e.target.value });
@@ -1376,6 +1358,7 @@ document.querySelectorAll('[data-adm-src]').forEach((b) => { b.onclick = () => s
 $('adm-add-open').onclick = () => {
   $('adm-sheet').classList.remove('hidden');
   $('adm-add-q').value = '';
+  syncClearBtn('adm-add-q', 'adm-q-clear');
   if (admSearchSrc === 'yt') { $('adm-add-results').innerHTML = ''; $('adm-add-msg').textContent = t('ytHint'); }
   else admSearch();
   setTimeout(() => $('adm-add-name').focus(), 50);
@@ -1384,10 +1367,46 @@ $('adm-sheet-close').onclick = () => $('adm-sheet').classList.add('hidden');
 $('adm-sheet').onclick = (e) => { if (e.target === $('adm-sheet')) $('adm-sheet').classList.add('hidden'); };
 $('adm-search-form').onsubmit = (e) => { e.preventDefault(); $('adm-add-q').blur(); clearTimeout(admSearchTimer); admSearch(); };
 $('adm-add-q').addEventListener('input', () => {
+  syncClearBtn('adm-add-q', 'adm-q-clear');
   if (admSearchSrc === 'yt') return;
   clearTimeout(admSearchTimer);
   admSearchTimer = setTimeout(admSearch, 250);
 });
+$('adm-q-clear').onclick = () => {
+  $('adm-add-q').value = '';
+  syncClearBtn('adm-add-q', 'adm-q-clear');
+  clearTimeout(admSearchTimer);
+  if (admSearchSrc === 'yt') { $('adm-add-results').innerHTML = ''; $('adm-add-msg').textContent = t('ytHint'); }
+  else admSearch();
+  $('adm-add-q').focus();
+};
+
+async function admAddPath(path, title) {
+  const name = $('adm-add-name').value.trim();
+  if (!name) { toast(t('enterName'), true); $('adm-add-name').focus(); return; }
+  await admAct('/api/admin/queue/add', { name, path }, `${name}: ${title}`);
+  $('adm-sheet').classList.add('hidden');
+}
+
+function showAdmVersions(song, backFn) {
+  const list = $('adm-add-results');
+  list.innerHTML = '';
+  $('adm-add-msg').textContent = `${t('chooseVersion')} ${line(song)}`;
+  const back = document.createElement('li'); back.className = 'item';
+  back.innerHTML = `<div class="info"><div class="t" style="color:var(--accent)">${t('backResults')}</div></div>`;
+  back.onclick = backFn;
+  list.append(back);
+  for (const v of song.versions) {
+    const li = document.createElement('li'); li.className = 'item';
+    const info = document.createElement('div'); info.className = 'info';
+    const tt = document.createElement('div'); tt.className = 't'; tt.textContent = v.label || v.code || v.format;
+    info.append(tt);
+    const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = v.format;
+    li.append(info, tag);
+    li.onclick = () => admAddPath(v.path, song.title);
+    list.append(li);
+  }
+}
 
 async function admSearch() {
   if (admSearchAbort) admSearchAbort.abort();
@@ -1407,18 +1426,18 @@ async function admSearch() {
       $('adm-add-msg').textContent = results.length ? '' : t('nothing');
       for (const song of results) {
         const li = document.createElement('li'); li.className = 'item';
+        const thumb = document.createElement('img');
+        thumb.className = 'yt-thumb';
+        thumb.loading = 'lazy';
+        thumb.alt = '';
+        thumb.src = `https://i.ytimg.com/vi/${encodeURIComponent(song.id)}/mqdefault.jpg`;
         const info = document.createElement('div'); info.className = 'info';
         const tt = document.createElement('div'); tt.className = 't'; tt.textContent = song.title;
         const aa = document.createElement('div'); aa.className = 'a'; aa.textContent = [song.artist, song.duration].filter(Boolean).join(' · ');
         info.append(tt, aa);
         const tag = document.createElement('span'); tag.className = 'tag yt'; tag.textContent = 'YOUTUBE';
-        li.append(info, tag);
-        li.onclick = async () => {
-          const name = $('adm-add-name').value.trim();
-          if (!name) { toast(t('enterName'), true); $('adm-add-name').focus(); return; }
-          await admAct('/api/admin/queue/add', { name, path: song.path }, `${name}: ${song.title}`);
-          $('adm-sheet').classList.add('hidden');
-        };
+        li.append(thumb, info, tag);
+        li.onclick = () => admAddPath(song.path, song.title);
         list.append(li);
       }
     } catch (e) { if (e.name !== 'AbortError') $('adm-add-msg').textContent = t('searchFail'); }
@@ -1428,24 +1447,26 @@ async function admSearch() {
   try {
     const res = await fetch('/api/search?' + new URLSearchParams({ q, f: 0 }), { cache: 'no-store', signal: admSearchAbort.signal });
     const body = await res.json();
-    list.innerHTML = '';
-    $('adm-add-msg').textContent = body.results.length ? '' : t('nothing');
-    for (const song of body.results) {
-      const li = document.createElement('li'); li.className = 'item';
-      const info = document.createElement('div'); info.className = 'info';
-      const tt = document.createElement('div'); tt.className = 't'; tt.textContent = song.title;
-      const aa = document.createElement('div'); aa.className = 'a'; aa.textContent = [song.artist, song.code].filter(Boolean).join(' · ');
-      info.append(tt, aa);
-      const tag = document.createElement('span'); tag.className = 'tag' + (song.format === 'YOUTUBE' ? ' yt' : ''); tag.textContent = song.format;
-      li.append(info, tag);
-      li.onclick = async () => {
-        const name = $('adm-add-name').value.trim();
-        if (!name) { toast(t('enterName'), true); $('adm-add-name').focus(); return; }
-        await admAct('/api/admin/queue/add', { name, path: song.path }, `${name}: ${song.title}`);
-        $('adm-sheet').classList.add('hidden');
-      };
-      list.append(li);
-    }
+    const renderHdResults = () => {
+      list.innerHTML = '';
+      $('adm-add-msg').textContent = body.results.length ? '' : t('nothing');
+      for (const song of body.results) {
+        const li = document.createElement('li'); li.className = 'item';
+        const info = document.createElement('div'); info.className = 'info';
+        const tt = document.createElement('div'); tt.className = 't'; tt.textContent = song.title;
+        const multi = song.versions && song.versions.length > 1;
+        const aa = document.createElement('div'); aa.className = 'a';
+        aa.textContent = multi ? (song.artist || '') : [song.artist, song.code].filter(Boolean).join(' · ');
+        info.append(tt, aa);
+        const tag = document.createElement('span');
+        if (multi) { tag.className = 'tag ver'; tag.textContent = t('versions')(song.count || song.versions.length); }
+        else { tag.className = 'tag'; tag.textContent = song.format; }
+        li.append(info, tag);
+        li.onclick = () => multi ? showAdmVersions(song, renderHdResults) : admAddPath(song.path, song.title);
+        list.append(li);
+      }
+    };
+    renderHdResults();
   } catch (e) { if (e.name !== 'AbortError') $('adm-add-msg').textContent = t('searchFail'); }
 }
 

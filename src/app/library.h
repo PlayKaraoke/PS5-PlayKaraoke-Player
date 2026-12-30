@@ -13,6 +13,15 @@
 #include <stdint.h>
 
 #define LIBRARY_MAX_RESULTS 100
+#define LIBRARY_MAX_VERSIONS 20
+
+typedef struct library_group {
+  char artist[256];
+  char title[256];
+  int count;  /* total de versões encontradas (pode exceder LIBRARY_MAX_VERSIONS) */
+  int stored; /* quantas cabem em paths[] */
+  char paths[LIBRARY_MAX_VERSIONS][1024];
+} library_group_t;
 
 typedef struct lib_entry {
   uint32_t path_off;
@@ -55,6 +64,14 @@ typedef enum { LIBRARY_ALL, LIBRARY_ONLY_CDG, LIBRARY_ONLY_MP4 } library_filter_
  * músicas casaram (pode ser mais que `max`). */
 int library_search(library_t *lib, const char *query, library_filter_t filter,
                    char (*out)[1024], int max, int *total);
+
+/* Busca agrupando versões de produtoras diferentes com mesmo artista + título.
+ * Aproveita a ordenação alfabética já pronta em lib->entries. */
+int library_search_grouped(library_t *lib, const char *query, library_filter_t filter,
+                           library_group_t *out, int max_groups, int *total_groups);
+
+/* Rótulo curto da versão (código da produtora + pasta pai, ou pasta, ou nome). */
+void library_version_label(const char *path, char *out, size_t size);
 
 /* Minúsculas e sem acento (UTF-8 Latin-1 → ASCII), para buscar. */
 void library_fold(const char *in, char *out, size_t size);

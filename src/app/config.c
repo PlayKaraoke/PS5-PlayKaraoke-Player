@@ -33,7 +33,7 @@ void config_defaults(config_t *c) {
   c->ambient_enabled = 1;
   c->ambient_volume = 35;
   c->ambient_use_folder = 0;
-  c->youtube_mode = 2;
+  c->youtube_mode = 1;
 }
 
 int config_valid_pin(const char *pin) {
@@ -128,7 +128,7 @@ void config_clamp(config_t *c) {
   if (c->ambient_volume > 100) c->ambient_volume = 100;
   c->ambient_volume = ((c->ambient_volume + 2) / 5) * 5;
   c->ambient_use_folder = c->ambient_use_folder ? 1 : 0;
-  if (c->youtube_mode < 0 || c->youtube_mode > 2) c->youtube_mode = 2;
+  c->youtube_mode = c->youtube_mode ? 1 : 0;
 }
 
 static void strip_eol(char *s) {

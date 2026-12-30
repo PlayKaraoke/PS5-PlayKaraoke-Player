@@ -220,20 +220,13 @@ void settings_view_draw(ui_t *ui, const config_t *cfg, settings_view_t *v,
         }
         break;
       case ITEM_YOUTUBE:
-        label = TR("YouTube search", "Busca no YouTube");
+        label = TR("YouTube search (Admin & TV)", "Busca no YouTube (Admin e TV)");
         snprintf(sub, sizeof sub, "%s",
-                 TR("Stream ad-free YouTube karaoke with key change & Bluetooth sync",
-                    "Busca karaokês do YouTube sem anúncios, com ajuste de tom e Bluetooth"));
-        if (cfg->youtube_mode == 0) {
-          snprintf(val, sizeof val, "%s", TR("OFF", "DESLIGADO"));
-          val_bg = UI_FIELD; val_fg = UI_TEXT_2;
-        } else if (cfg->youtube_mode == 1) {
-          snprintf(val, sizeof val, "%s", TR("Admin & TV", "Só Admin e TV"));
-          val_bg = UI_PANEL_HI; val_fg = UI_WARN;
-        } else {
-          snprintf(val, sizeof val, "%s", TR("Everyone", "Todos"));
-          val_bg = UI_BRAND; val_fg = 0xFFFFFF;
-        }
+                 TR("Ad-free YouTube karaoke in Admin & TV (guests search USB Drive only)",
+                    "Karaokê do YouTube no Admin e na TV (convidados buscam só no HD)"));
+        snprintf(val, sizeof val, "%s", cfg->youtube_mode ? TR("ON", "LIGADO") : TR("OFF", "DESLIGADO"));
+        val_bg = cfg->youtube_mode ? UI_BRAND : UI_FIELD;
+        val_fg = cfg->youtube_mode ? 0xFFFFFF : UI_TEXT_2;
         break;
       case ITEM_WIFI_QR:
         label = TR("Wi-Fi QR on home screen", "QR do Wi-Fi na tela inicial");
@@ -367,7 +360,7 @@ sv_result_t settings_view_act(config_t *cfg, settings_view_t *v, sv_action_t act
       cfg->ambient_use_folder = !cfg->ambient_use_folder;
       return SV_RES_SAVED;
     case ITEM_YOUTUBE:
-      cfg->youtube_mode = (cfg->youtube_mode + dir + 3) % 3;
+      cfg->youtube_mode = !cfg->youtube_mode;
       return SV_RES_SAVED;
     case ITEM_WIFI_QR:
       cfg->wifi_qr_enabled = !cfg->wifi_qr_enabled;

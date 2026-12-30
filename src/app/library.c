@@ -411,3 +411,112 @@ int library_search(library_t *lib, const char *query, library_filter_t filter,
   if (total) *total = found;
   return copied;
 }
+
+static int generic_dir_name(const char *name) {
+  if (!name || !name[0]) return 1;
+  return strncasecmp(name, "usb", 3) == 0 || strncasecmp(name, "ext", 3) == 0 ||
+         strcasecmp(name, "mnt") == 0 || strcasecmp(name, "songs") == 0 ||
+         strcasecmp(name, "test") == 0 || strcasecmp(name, "data") == 0 ||
+         strcasecmp(name, "playkaraoke") == 0;
+}
+
+void library_version_label(const char *path, char *out, size_t size) {
+  if (!out || size == 0) return;
+  out[0] = '\0';
+  if (!path || !path[0]) return;
+
+  const char *slash = strrchr(path, '/');
+  songinfo_t info;
+  songinfo_parse(slash ? slash + 1 : path, &info);
+
+  char folder[128] = "";
+  if (slash && slash > path) {
+    const char *p = slash - 1;
+    while (p > path && *p != '/') p--;
+    const char *start = (*p == '/') ? p + 1 : p;
+    size_t flen = (size_t)(slash - start);
+    if (flen > 0 && flen < sizeof folder) {
+      memcpy(folder, start, flen);
+      folder[flen] = '\0';
+      if (generic_dir_name(folder)) folder[0] = '\0';
+    }
+  }
+
+  if (info.code[0] && folder[0])
+    snprintf(out, size, "%s \xC2\xB7 %s", info.code, folder);
+  else if (info.code[0])
+    snprintf(out, size, "%s", info.code);
+  else if (folder[0])
+    snprintf(out, size, "%s", folder);
+  else {
+    const char *base = slash ? slash + 1 : path;
+    snprintf(out, size, "%s", base);
+    char *dot = strrchr(out, '.');
+    if (dot) *dot = '\0';
+  }
+}
+
+int library_search_grouped(library_t *lib, const char *query, library_filter_t filter,
+                           library_group_t *out, int max_groups, int *total_groups) {
+  if (total_groups) *total_groups = 0;
+  if (!lib || !out || max_groups <= 0) return 0;
+
+  char folded[512];
+  library_fold(query, folded, sizeof folded);
+  char *words[MAX_WORDS];
+  int nwords = 0;
+  for (char *tok = strtok(folded, " \t"); tok && nwords < MAX_WORDS; tok = strtok(NULL, " \t"))
+    words[nwords++] = tok;
+
+  int total = 0, copied = 0;
+  char prev_key[520] = "";
+
+  pthread_mutex_lock(&lib->lock);
+  for (int i = 0; i < lib->count; i++) {
+    const char *path = lib->blob + lib->entries[i].path_off;
+    if ((filter == LIBRARY_ONLY_CDG && is_mp4(path)) || (filter == LIBRARY_ONLY_MP4 && !is_mp4(path)))
+      continue;
+    const char *text = lib->blob + lib->entries[i].text_off;
+    int ok = 1;
+    for (int w = 0; w < nwords && ok; w++) ok = strstr(text, words[w]) != NULL;
+    if (!ok) continue;
+
+    const char *slash = strrchr(path, '/');
+    songinfo_t info;
+    songinfo_parse(slash ? slash + 1 : path, &info);
+    char raw_key[520], gkey[520];
+    snprintf(raw_key, sizeof raw_key, "%s|%s", info.artist, info.title);
+    library_fold(raw_key, gkey, sizeof gkey);
+
+    if (total > 0 && strcmp(gkey, prev_key) == 0) {
+      if (copied > 0 && total == copied) {
+        library_group_t *g = &out[copied - 1];
+        g->count++;
+        if (g->stored < LIBRARY_MAX_VERSIONS)
+          snprintf(g->paths[g->stored++], sizeof g->paths[0], "%s", path);
+      }
+      continue;
+    }
+
+    if (copied >= max_groups && nwords == 0) {
+      /* Navegação sem consulta em 220k faixas: evita parsear o restante inteiro. */
+      total += (lib->count - i);
+      break;
+    }
+
+    total++;
+    snprintf(prev_key, sizeof prev_key, "%s", gkey);
+    if (copied < max_groups) {
+      library_group_t *g = &out[copied++];
+      snprintf(g->artist, sizeof g->artist, "%s", info.artist);
+      snprintf(g->title, sizeof g->title, "%s", info.title);
+      g->count = 1;
+      g->stored = 1;
+      snprintf(g->paths[0], sizeof g->paths[0], "%s", path);
+    }
+  }
+  pthread_mutex_unlock(&lib->lock);
+
+  if (total_groups) *total_groups = total;
+  return copied;
+}

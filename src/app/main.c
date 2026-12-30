@@ -151,8 +151,13 @@ typedef struct app {
   char query[256];
   library_filter_t filter;
   int search_yt;
-  char (*results)[1024];
+  library_group_t *results;
+  int version_open, version_sel, version_scroll;
   char yt_durations[YT_MAX_RESULTS][24];
+  SDL_Surface *yt_thumbs[YT_MAX_RESULTS];
+  unsigned char *yt_thumb_raw[YT_MAX_RESULTS];
+  size_t yt_thumb_len[YT_MAX_RESULTS];
+  int yt_thumbs_dirty;
   int result_count, result_total, result_sel, result_scroll;
   int result_library_count;
   pthread_mutex_t yt_search_lock;
@@ -545,6 +550,23 @@ static int start_library_scan(app_t *a) {
 
 static void wake_main(void *ctx);
 
+static void clear_yt_thumbs(app_t *a) {
+  pthread_mutex_lock(&a->yt_search_lock);
+  for (int i = 0; i < YT_MAX_RESULTS; i++) {
+    free(a->yt_thumb_raw[i]);
+    a->yt_thumb_raw[i] = NULL;
+    a->yt_thumb_len[i] = 0;
+  }
+  a->yt_thumbs_dirty = 0;
+  pthread_mutex_unlock(&a->yt_search_lock);
+  for (int i = 0; i < YT_MAX_RESULTS; i++) {
+    if (a->yt_thumbs[i]) {
+      SDL_FreeSurface(a->yt_thumbs[i]);
+      a->yt_thumbs[i] = NULL;
+    }
+  }
+}
+
 static void *tv_yt_search_worker(void *arg) {
   app_t *a = arg;
   char q[256];
@@ -566,6 +588,22 @@ static void *tv_yt_search_worker(void *arg) {
   a->yt_search_done = 1;
   pthread_mutex_unlock(&a->yt_search_lock);
   wake_main(a);
+
+  /* Baixa as miniaturas em segundo plano para ir preenchendo à esquerda sem travar o texto. */
+  for (int i = 0; i < n; i++) {
+    if (__atomic_load_n(&a->yt_search_cancel, __ATOMIC_ACQUIRE)) break;
+    unsigned char *raw = NULL;
+    size_t raw_len = 0;
+    if (yt_fetch_thumb(tmp[i].video_id, &raw, &raw_len, &a->yt_search_cancel) == 0 && raw) {
+      pthread_mutex_lock(&a->yt_search_lock);
+      free(a->yt_thumb_raw[i]);
+      a->yt_thumb_raw[i] = raw;
+      a->yt_thumb_len[i] = raw_len;
+      a->yt_thumbs_dirty = 1;
+      pthread_mutex_unlock(&a->yt_search_lock);
+      wake_main(a);
+    }
+  }
   return NULL;
 }
 
@@ -577,47 +615,93 @@ static void stop_tv_yt_search(app_t *a) {
   }
 }
 
+static SDL_Surface *decode_thumb_96x54(const unsigned char *raw, size_t len) {
+  SDL_RWops *rw = SDL_RWFromConstMem(raw, (int)len);
+  if (!rw) return NULL;
+  SDL_Surface *src = IMG_Load_RW(rw, 1);
+  if (!src) return NULL;
+  SDL_Surface *dst = SDL_CreateRGBSurfaceWithFormat(0, 96, 54, 32, SDL_PIXELFORMAT_ABGR8888);
+  if (dst) {
+    SDL_Rect r = {0, 0, 96, 54};
+    SDL_BlitScaled(src, NULL, dst, &r);
+  }
+  SDL_FreeSurface(src);
+  return dst;
+}
+
 static int collect_tv_yt_search(app_t *a) {
+  int changed = 0;
   pthread_mutex_lock(&a->yt_search_lock);
   int done = a->yt_search_done;
-  if (!done) {
+  int tdirty = a->yt_thumbs_dirty;
+  if (!done && !tdirty) {
     pthread_mutex_unlock(&a->yt_search_lock);
     return 0;
   }
-  a->yt_search_done = 0;
-  int n = a->yt_result_count;
-  char err[160];
-  snprintf(err, sizeof err, "%s", a->yt_search_err);
-  if (a->search_yt) {
-    a->result_count = n;
-    a->result_total = n;
-    a->result_sel = a->result_scroll = 0;
-    for (int i = 0; i < n; i++) {
-      snprintf(a->results[i], sizeof a->results[i], "%s", a->yt_results[i].path);
-      snprintf(a->yt_durations[i], sizeof a->yt_durations[i], "%s", a->yt_results[i].duration);
+  int n = 0;
+  char err[160] = "";
+  if (done) {
+    a->yt_search_done = 0;
+    n = a->yt_result_count;
+    snprintf(err, sizeof err, "%s", a->yt_search_err);
+    if (a->search_yt) {
+      a->result_count = n;
+      a->result_total = n;
+      a->result_sel = a->result_scroll = 0;
+      a->version_open = 0;
+      for (int i = 0; i < n; i++) {
+        library_group_t *g = &a->results[i];
+        snprintf(g->artist, sizeof g->artist, "%s", a->yt_results[i].channel);
+        snprintf(g->title, sizeof g->title, "%s", a->yt_results[i].title);
+        g->count = 1;
+        g->stored = 1;
+        snprintf(g->paths[0], sizeof g->paths[0], "%s", a->yt_results[i].path);
+        snprintf(a->yt_durations[i], sizeof a->yt_durations[i], "%s", a->yt_results[i].duration);
+      }
+      changed = 1;
+    }
+  }
+  unsigned char *raws[YT_MAX_RESULTS] = {0};
+  size_t rlens[YT_MAX_RESULTS] = {0};
+  if (tdirty) {
+    a->yt_thumbs_dirty = 0;
+    for (int i = 0; i < YT_MAX_RESULTS; i++) {
+      raws[i] = a->yt_thumb_raw[i];
+      rlens[i] = a->yt_thumb_len[i];
+      a->yt_thumb_raw[i] = NULL;
+      a->yt_thumb_len[i] = 0;
     }
   }
   pthread_mutex_unlock(&a->yt_search_lock);
-  stop_tv_yt_search(a);
-  if (a->search_yt && err[0]) show_toast(a, err);
-  return 1;
+
+  for (int i = 0; i < YT_MAX_RESULTS; i++) {
+    if (!raws[i]) continue;
+    if (a->search_yt) {
+      SDL_Surface *surf = decode_thumb_96x54(raws[i], rlens[i]);
+      if (surf) {
+        if (a->yt_thumbs[i]) SDL_FreeSurface(a->yt_thumbs[i]);
+        a->yt_thumbs[i] = surf;
+        changed = 1;
+      }
+    }
+    free(raws[i]);
+  }
+  if (done && a->search_yt && err[0]) show_toast(a, err);
+  return changed;
 }
 
 static void start_tv_yt_search(app_t *a) {
   if (!a->query[0]) {
+    stop_tv_yt_search(a);
+    clear_yt_thumbs(a);
     a->result_count = a->result_total = 0;
     return;
   }
-  pthread_mutex_lock(&a->yt_search_lock);
-  if (a->yt_searching) {
-    pthread_mutex_unlock(&a->yt_search_lock);
-    show_toast(a, TR("YouTube search already running...", "Busca no YouTube em andamento..."));
-    return;
-  }
-  pthread_mutex_unlock(&a->yt_search_lock);
   stop_tv_yt_search(a);
+  clear_yt_thumbs(a);
   a->result_count = a->result_total = 0;
   a->result_sel = a->result_scroll = 0;
+  a->version_open = 0;
   pthread_mutex_lock(&a->yt_search_lock);
   snprintf(a->yt_search_query, sizeof a->yt_search_query, "%s", a->query);
   a->yt_search_lang = g_lang;
@@ -636,6 +720,7 @@ static void start_tv_yt_search(app_t *a) {
 }
 
 static void run_search(app_t *a) {
+  a->version_open = 0;
   if (a->search_yt) {
     if (a->cfg.youtube_mode == 0) {
       a->search_yt = 0;
@@ -644,12 +729,14 @@ static void run_search(app_t *a) {
       return;
     }
   }
+  stop_tv_yt_search(a);
+  clear_yt_thumbs(a);
   a->result_count = a->result_total = 0;
-  a->result_count = library_search(&a->library, a->query, a->filter, a->results, LIBRARY_MAX_RESULTS,
-                                   &a->result_total);
+  a->result_count = library_search_grouped(&a->library, a->query, a->filter, a->results,
+                                           LIBRARY_MAX_RESULTS, &a->result_total);
   a->result_sel = a->result_scroll = 0;
   a->result_library_count = library_count(&a->library);
-  printf("[app] busca \"%s\" (filtro %d): %d de %d\n", a->query, a->filter, a->result_count, a->result_total);
+  printf("[app] busca \"%s\" (filtro %d): %d grupos de %d\n", a->query, a->filter, a->result_count, a->result_total);
 }
 
 static void open_keyboard(app_t *a) {
@@ -1542,6 +1629,12 @@ static void draw_selection(ui_t *ui, int y) {
   ui_gradient_rect(ui, 80, y + 10, 5, ROW_H - 26);
 }
 
+static int group_in_queue(const app_t *a, const library_group_t *g) {
+  for (int i = 0; i < g->stored; i++)
+    if (in_queue(a, g->paths[i])) return 1;
+  return 0;
+}
+
 static void draw_song_row(app_t *a, int y, const char *path, int selected, const char *extra_right) {
   ui_t *ui = &a->ui;
   if (selected) draw_selection(ui, y);
@@ -1560,6 +1653,83 @@ static void draw_song_row(app_t *a, int y, const char *path, int selected, const
   const char *meta = (extra_right && extra_right[0]) ? extra_right : info.code;
   if (meta[0]) right -= ui_text(ui, FONT_SMALL, meta, right, y + 14, UI_TEXT_3, ALIGN_RIGHT, 0) + 20;
   ui_text(ui, selected ? FONT_BODY_B : FONT_BODY, line, 162, y + 8, UI_TEXT, ALIGN_LEFT, right - 162);
+}
+
+static void draw_search_group_row(app_t *a, int idx, int y, int selected) {
+  ui_t *ui = &a->ui;
+  const library_group_t *g = &a->results[idx];
+  if (a->search_yt) {
+    if (selected) draw_selection(ui, y);
+    draw_checkbox(ui, 108, y + 12, in_queue(a, g->paths[0]));
+    /* Mini thumbnail 96x54 (16:9) à esquerda do título. */
+    ui_box(ui, 156, y + 3, 96, 54, 6, UI_FIELD, 255);
+    if (idx < YT_MAX_RESULTS && a->yt_thumbs[idx]) {
+      SDL_Rect dst = {156, y + 3, 96, 54};
+      SDL_BlitSurface(a->yt_thumbs[idx], NULL, ui->screen, &dst);
+    }
+    char line[600];
+    if (g->artist[0]) snprintf(line, sizeof line, "%s \xE2\x80\x93 %s", g->artist, g->title);
+    else snprintf(line, sizeof line, "%s", g->title);
+    int right = UI_W - 108;
+    right -= ui_badge(ui, right, y + 11, "YOUTUBE", UI_BRAND_2, 0xFFFFFF, 1) + 18;
+    const char *dur = (idx < YT_MAX_RESULTS) ? a->yt_durations[idx] : "";
+    if (dur[0]) right -= ui_text(ui, FONT_SMALL, dur, right, y + 14, UI_TEXT_3, ALIGN_RIGHT, 0) + 20;
+    ui_text(ui, selected ? FONT_BODY_B : FONT_BODY, line, 268, y + 8, UI_TEXT, ALIGN_LEFT, right - 268);
+    return;
+  }
+  if (g->stored <= 1) {
+    draw_song_row(a, y, g->paths[0], selected, NULL);
+    return;
+  }
+  if (selected) draw_selection(ui, y);
+  draw_checkbox(ui, 108, y + 12, group_in_queue(a, g));
+  char line[600];
+  if (g->artist[0]) snprintf(line, sizeof line, "%s \xE2\x80\x93 %s", g->artist, g->title);
+  else snprintf(line, sizeof line, "%s", g->title);
+  char vbadge[48];
+  snprintf(vbadge, sizeof vbadge, TR("%d versions", "%d versões"), g->count);
+  int right = UI_W - 108;
+  right -= ui_badge(ui, right, y + 11, vbadge, UI_PANEL_HI, UI_ACCENT, 1) + 18;
+  ui_text(ui, selected ? FONT_BODY_B : FONT_BODY, line, 162, y + 8, UI_TEXT, ALIGN_LEFT, right - 162);
+}
+
+static void draw_version_picker(app_t *a) {
+  if (!a->version_open || a->result_sel >= a->result_count) return;
+  const library_group_t *g = &a->results[a->result_sel];
+  ui_t *ui = &a->ui;
+  ui_box(ui, 0, 0, UI_W, UI_H, 0, 0x000000, 175);
+  const int vis_rows = 7;
+  const int card_w = 1280, card_h = 180 + vis_rows * ROW_H + 30;
+  const int cx = (UI_W - card_w) / 2, cy = (UI_H - card_h) / 2 - 20;
+  ui_card(ui, cx, cy, card_w, card_h, 24);
+  char title[600];
+  if (g->artist[0]) snprintf(title, sizeof title, "%s \xE2\x80\x93 %s", g->artist, g->title);
+  else snprintf(title, sizeof title, "%s", g->title);
+  ui_text(ui, FONT_HEADING, TR("Choose version", "Escolher versão"), cx + 44, cy + 28, UI_TEXT, ALIGN_LEFT, card_w - 88);
+  ui_text(ui, FONT_SMALL, title, cx + 44, cy + 88, UI_ACCENT, ALIGN_LEFT, card_w - 88);
+
+  if (a->version_sel < a->version_scroll) a->version_scroll = a->version_sel;
+  if (a->version_sel >= a->version_scroll + vis_rows) a->version_scroll = a->version_sel - vis_rows + 1;
+
+  int list_y = cy + 146;
+  for (int r = 0; r < vis_rows && a->version_scroll + r < g->stored; r++) {
+    int i = a->version_scroll + r;
+    int y = list_y + r * ROW_H;
+    const char *vp = g->paths[i];
+    int sel = (i == a->version_sel);
+    if (sel) {
+      ui_box(ui, cx + 28, y, card_w - 56, ROW_H - 6, 12, UI_PANEL_HI, 255);
+      ui_gradient_rect(ui, cx + 28, y + 10, 5, ROW_H - 26);
+    }
+    draw_checkbox(ui, cx + 52, y + 12, in_queue(a, vp));
+    char lbl[200];
+    library_version_label(vp, lbl, sizeof lbl);
+    const char *fmt = songinfo_format_label(vp);
+    int mp4 = strcmp(fmt, "MP4") == 0;
+    int right = cx + card_w - 52;
+    right -= ui_badge(ui, right, y + 11, fmt, UI_FIELD, mp4 ? UI_BRAND_2 : UI_ACCENT, 1) + 18;
+    ui_text(ui, sel ? FONT_BODY_B : FONT_BODY, lbl, cx + 106, y + 8, UI_TEXT, ALIGN_LEFT, right - (cx + 106));
+  }
 }
 
 static void friendly_path(const char *path, char *out, size_t size) {
@@ -1711,8 +1881,7 @@ static void draw_search(app_t *a) {
   for (int r = 0; r < SEARCH_ROWS && a->result_scroll + r < a->result_count; r++) {
     int i = a->result_scroll + r;
     int y = SEARCH_LIST_Y + r * ROW_H;
-    const char *dur = (a->search_yt && i < YT_MAX_RESULTS) ? a->yt_durations[i] : NULL;
-    draw_song_row(a, y, a->results[i], i == a->result_sel, dur);
+    draw_search_group_row(a, i, y, i == a->result_sel);
   }
   if (!a->search_yt && a->result_total > a->result_count) {
     char more[96];
@@ -1720,8 +1889,17 @@ static void draw_search(app_t *a) {
     ui_text(ui, FONT_SMALL, more, UI_W / 2, UI_H - 138, UI_TEXT_3, ALIGN_CENTER, 0);
   }
 
-  if (a->result_count) {
-    const char *cross = in_queue(a, a->results[a->result_sel]) ? TR("Remove", "Tirar da fila") : TR("Add", "Adicionar");
+  if (a->version_open && a->result_sel < a->result_count) {
+    draw_version_picker(a);
+    const library_group_t *g = &a->results[a->result_sel];
+    const char *cross = in_queue(a, g->paths[a->version_sel]) ? TR("Remove", "Tirar da fila") : TR("Add", "Adicionar");
+    const ui_button_t b[] = {BTN_CROSS, BTN_CIRCLE};
+    const char *const l[] = {cross, TR("Back", "Voltar")};
+    ui_footer(ui, b, l, 2);
+  } else if (a->result_count) {
+    const library_group_t *g = &a->results[a->result_sel];
+    const char *cross = g->stored > 1 ? TR("Versions", "Versões")
+                      : in_queue(a, g->paths[0]) ? TR("Remove", "Tirar da fila") : TR("Add", "Adicionar");
     const ui_button_t b[] = {BTN_CROSS, BTN_SQUARE, BTN_TRIANGLE, BTN_OPTIONS, BTN_CIRCLE};
     const char *const l[] = {cross, TR("Start show", "Iniciar show"), TR("New search", "Nova busca"), TR("Queue", "Fila"), TR("Back", "Voltar")};
     ui_footer(ui, b, l, 5);
@@ -1976,7 +2154,26 @@ static void on_settings(app_t *a, action_t act) {
 }
 
 static void on_search(app_t *a, action_t act) {
-  const char *sel = a->result_count ? a->results[a->result_sel] : NULL;
+  if (a->version_open && a->result_sel < a->result_count) {
+    const library_group_t *g = &a->results[a->result_sel];
+    switch (act) {
+      case ACT_UP:
+        if (g->stored > 0) a->version_sel = (a->version_sel + g->stored - 1) % g->stored;
+        break;
+      case ACT_DOWN:
+        if (g->stored > 0) a->version_sel = (a->version_sel + 1) % g->stored;
+        break;
+      case ACT_CROSS:
+        if (a->version_sel < g->stored) toggle_in_queue(a, g->paths[a->version_sel], NULL);
+        break;
+      case ACT_CIRCLE:
+        a->version_open = 0;
+        break;
+      default: break;
+    }
+    return;
+  }
+  const library_group_t *sel = a->result_count ? &a->results[a->result_sel] : NULL;
   switch (act) {
     case ACT_UP:
       if (a->result_count) a->result_sel = (a->result_sel + a->result_count - 1) % a->result_count;
@@ -1993,16 +2190,25 @@ static void on_search(app_t *a, action_t act) {
                                                                         : a->result_count - 1;
       break;
     case ACT_CROSS:
-      if (sel) toggle_in_queue(a, sel, NULL);
+      if (sel) {
+        if (sel->stored > 1) {
+          a->version_open = 1;
+          a->version_sel = a->version_scroll = 0;
+        } else {
+          toggle_in_queue(a, sel->paths[0], NULL);
+        }
+      }
       break;
     case ACT_SQUARE: start_show(a); break;
     case ACT_TRIANGLE: open_keyboard(a); break;
     case ACT_L1:
       if (a->cfg.youtube_mode >= 1) {
         a->search_yt = !a->search_yt;
+        a->version_open = 0;
         a->result_count = a->result_total = 0;
         a->result_sel = a->result_scroll = 0;
         if (!a->search_yt || a->query[0]) run_search(a);
+        else { stop_tv_yt_search(a); clear_yt_thumbs(a); }
       }
       break;
     case ACT_R1:
@@ -2368,6 +2574,7 @@ int main(void) {
   if (a->prepare_surf) SDL_FreeSurface(a->prepare_surf);
   server_stop(a->server);
   stop_tv_yt_search(a);
+  clear_yt_thumbs(a);
   pthread_mutex_destroy(&a->yt_search_lock);
   yt_prefetch_stop(&a->yt_pre);
   net_http_global_cleanup();

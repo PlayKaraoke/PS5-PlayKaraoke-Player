@@ -114,15 +114,17 @@ static enum MHD_Result handle_search(server_t *s, struct MHD_Connection *conn) {
   const char *q = arg(conn, "q");
   int f = atoi(arg(conn, "f"));
   if (f < 0 || f > 2) f = 0;
-  char (*results)[1024] = malloc(SEARCH_MAX * sizeof *results);
-  if (!results) return MHD_NO;
+  library_group_t *groups = calloc(SEARCH_MAX, sizeof *groups);
+  if (!groups) return MHD_NO;
   int total = 0;
-  int n = library_search(s->lib, q, (library_filter_t)f, results, SEARCH_MAX, &total);
+  int n = library_search_grouped(s->lib, q, (library_filter_t)f, groups, SEARCH_MAX, &total);
 
-  size_t size = 256 + (size_t)n * 3072;
+  size_t total_vers = 0;
+  for (int i = 0; i < n; i++) total_vers += (size_t)groups[i].stored;
+  size_t size = 512 + (size_t)n * 1024 + total_vers * 1600;
   char *json = malloc(size);
   if (!json) {
-    free(results);
+    free(groups);
     return MHD_NO;
   }
   jbuf_t j;
@@ -130,22 +132,44 @@ static enum MHD_Result handle_search(server_t *s, struct MHD_Connection *conn) {
   jbuf_printf(&j, "{\"total\":%d,\"scanning\":%s,\"results\":[", total,
               s->lib->scanning ? "true" : "false");
   for (int i = 0; i < n; i++) {
-    const char *slash = strrchr(results[i], '/');
+    const library_group_t *g = &groups[i];
+    const char *first = g->paths[0];
+    const char *slash = strrchr(first, '/');
     songinfo_t info;
-    songinfo_parse(slash ? slash + 1 : results[i], &info);
-    const char *fmt = songinfo_format_label(results[i]);
+    songinfo_parse(slash ? slash + 1 : first, &info);
+    const char *fmt = songinfo_format_label(first);
     jbuf_raw(&j, i ? ",{\"path\":" : "{\"path\":");
-    jbuf_str(&j, results[i]);
+    jbuf_str(&j, first);
     jbuf_raw(&j, ",\"artist\":");
-    jbuf_str(&j, info.artist);
+    jbuf_str(&j, g->artist);
     jbuf_raw(&j, ",\"title\":");
-    jbuf_str(&j, info.title);
+    jbuf_str(&j, g->title);
     jbuf_raw(&j, ",\"code\":");
     jbuf_str(&j, info.code);
-    jbuf_printf(&j, ",\"format\":\"%s\"}", fmt);
+    jbuf_printf(&j, ",\"format\":\"%s\",\"count\":%d", fmt, g->count);
+    if (g->stored > 1) {
+      jbuf_raw(&j, ",\"versions\":[");
+      for (int v = 0; v < g->stored; v++) {
+        const char *vp = g->paths[v];
+        const char *vsl = strrchr(vp, '/');
+        songinfo_t vi;
+        songinfo_parse(vsl ? vsl + 1 : vp, &vi);
+        char vlbl[160];
+        library_version_label(vp, vlbl, sizeof vlbl);
+        jbuf_raw(&j, v ? ",{\"path\":" : "{\"path\":");
+        jbuf_str(&j, vp);
+        jbuf_raw(&j, ",\"code\":");
+        jbuf_str(&j, vi.code);
+        jbuf_raw(&j, ",\"label\":");
+        jbuf_str(&j, vlbl);
+        jbuf_printf(&j, ",\"format\":\"%s\"}", songinfo_format_label(vp));
+      }
+      jbuf_raw(&j, "]");
+    }
+    jbuf_raw(&j, "}");
   }
   jbuf_raw(&j, "]}");
-  free(results);
+  free(groups);
   return reply(conn, 200, "application/json; charset=utf-8", json, j.len, MHD_RESPMEM_MUST_FREE);
 }
 
@@ -157,13 +181,11 @@ static enum MHD_Result handle_yt_search(server_t *s, struct MHD_Connection *conn
   if (mode <= 0)
     return reply_json(conn, 403, TR("{\"error\":\"YouTube search is disabled.\"}",
                                     "{\"error\":\"Busca no YouTube está desativada.\"}"));
-  if (mode == 1) {
-    const char *pin = arg(conn, "pin");
-    if (!pin[0])
-      return reply_json(conn, 403, TR("{\"error\":\"YouTube search is Admin-only.\"}",
-                                      "{\"error\":\"Busca no YouTube liberada só para o Admin.\"}"));
-    if (!check_pin(s, conn)) return reply_unauthorized(conn);
-  }
+  const char *pin = arg(conn, "pin");
+  if (!pin[0])
+    return reply_json(conn, 403, TR("{\"error\":\"YouTube search is Admin-only.\"}",
+                                    "{\"error\":\"Busca no YouTube liberada só para o Admin.\"}"));
+  if (!check_pin(s, conn)) return reply_unauthorized(conn);
 
   const char *q = arg(conn, "q");
   if (!q[0]) return reply_json(conn, 200, "{\"results\":[]}");
@@ -387,7 +409,7 @@ server_t *server_start(int port, library_t *lib, const uint8_t *page, size_t pag
   s->wake = wake;
   s->wake_ctx = wake_ctx;
   snprintf(s->admin_pin, sizeof s->admin_pin, "1234");
-  s->youtube_mode = 2;
+  s->youtube_mode = 1;
   pthread_mutex_init(&s->lock, NULL);
   pthread_cond_init(&s->cond, NULL);
   s->daemon = MHD_start_daemon(MHD_USE_INTERNAL_POLLING_THREAD, (uint16_t)port, NULL, NULL,
@@ -447,7 +469,7 @@ void server_set_admin_pin(server_t *s, const char *pin) {
 void server_set_youtube_mode(server_t *s, int mode) {
   if (!s) return;
   pthread_mutex_lock(&s->lock);
-  s->youtube_mode = mode < 0 ? 0 : mode > 2 ? 2 : mode;
+  s->youtube_mode = mode ? 1 : 0;
   pthread_mutex_unlock(&s->lock);
 }
 

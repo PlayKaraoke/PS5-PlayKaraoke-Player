@@ -128,12 +128,22 @@ int net_http_request(const char *method, const char *url, const char *const *hea
   curl_easy_setopt(easy, CURLOPT_TIMEOUT, (long)(timeout_sec > 0 ? timeout_sec : 15));
 
   if (method && strcmp(method, "POST") == 0) {
+    /* Desativa Expect: 100-continue do libcurl em POSTs HTTP/1.1. */
+    hdrs = curl_slist_append(hdrs, "Expect:");
+    curl_easy_setopt(easy, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(easy, CURLOPT_POST, 1L);
     curl_easy_setopt(easy, CURLOPT_POSTFIELDS, body ? body : "");
-    curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, (long)body_len);
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)body_len);
   }
 
   CURLcode rc = curl_easy_perform(easy);
+  if (rc == CURLE_SSL_CONNECT_ERROR && !buf.aborted && !is_cancelled(cancel)) {
+    /* OpenSSL 3.5 envia key share PQ grande; retry com curvas clássicas se cair. */
+    buf.len = 0;
+    if (buf.data) buf.data[0] = '\0';
+    curl_easy_setopt(easy, CURLOPT_SSL_EC_CURVES, "X25519:P-256:P-384");
+    rc = curl_easy_perform(easy);
+  }
   long code = 0;
   curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &code);
   if (http_status) *http_status = code;
@@ -162,12 +172,17 @@ int net_http_request(const char *method, const char *url, const char *const *hea
   return (code >= 200 && code < 300) ? 0 : -1;
 }
 
+#define DL_CHUNK_BYTES (4ULL * 1024ULL * 1024ULL)
+
 typedef struct dl_ctx {
   FILE *f;
   int (*progress_cb)(void *ctx, uint64_t got, uint64_t total);
   void *user;
   int *cancel;
   int aborted;
+  uint64_t base_got;
+  uint64_t chunk_got;
+  uint64_t total_expected;
 } dl_ctx_t;
 
 static size_t write_file_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
@@ -176,7 +191,9 @@ static size_t write_file_cb(char *ptr, size_t size, size_t nmemb, void *userdata
     d->aborted = 1;
     return 0;
   }
-  return fwrite(ptr, size, nmemb, d->f);
+  size_t w = fwrite(ptr, size, nmemb, d->f);
+  d->chunk_got += w * size;
+  return w;
 }
 
 static int xfer_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
@@ -188,8 +205,11 @@ static int xfer_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
     d->aborted = 1;
     return 1;
   }
-  if (d->progress_cb && dlnow > 0) {
-    if (d->progress_cb(d->user, (uint64_t)dlnow, dltotal > 0 ? (uint64_t)dltotal : 0) != 0) {
+  if (d->progress_cb && (d->base_got > 0 || dlnow > 0)) {
+    uint64_t got = d->base_got + (dlnow > 0 ? (uint64_t)dlnow : 0);
+    uint64_t tot = d->total_expected > 0 ? d->total_expected
+                 : (dltotal > 0 ? (uint64_t)dltotal : 0);
+    if (d->progress_cb(d->user, got, tot) != 0) {
       d->aborted = 1;
       return 1;
     }
@@ -198,6 +218,7 @@ static int xfer_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
 }
 
 int net_http_download_file(const char *url, const char *const *headers, const char *dst_path,
+                           uint64_t known_size,
                            int (*progress_cb)(void *ctx, uint64_t got, uint64_t total),
                            void *ctx, int *cancel, long *http_status) {
   if (http_status) *http_status = 0;
@@ -218,7 +239,7 @@ int net_http_download_file(const char *url, const char *const *headers, const ch
   /* Desativa gzip em download binário de mídia (já comprimido). */
   curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, NULL);
 
-  dl_ctx_t d = {f, progress_cb, ctx, cancel, 0};
+  dl_ctx_t d = {f, progress_cb, ctx, cancel, 0, 0, 0, known_size};
   curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, write_file_cb);
   curl_easy_setopt(easy, CURLOPT_WRITEDATA, &d);
   curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, xfer_cb);
@@ -226,12 +247,51 @@ int net_http_download_file(const char *url, const char *const *headers, const ch
   curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L);
   curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT, 12L);
   curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1024L);
-  curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 20L);
+  curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, 15L);
   curl_easy_setopt(easy, CURLOPT_FAILONERROR, 1L);
 
-  CURLcode rc = curl_easy_perform(easy);
+  CURLcode rc = CURLE_OK;
   long code = 0;
-  curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &code);
+
+  if (known_size > DL_CHUNK_BYTES) {
+    /* Baixa em blocos Range de 4 MB reaproveitando a conexão keep-alive. */
+    uint64_t pos = 0;
+    while (pos < known_size && !d.aborted && !is_cancelled(cancel)) {
+      uint64_t end = pos + DL_CHUNK_BYTES - 1;
+      if (end >= known_size) end = known_size - 1;
+      char range[64];
+      snprintf(range, sizeof range, "%llu-%llu",
+               (unsigned long long)pos, (unsigned long long)end);
+      d.base_got = pos;
+      d.chunk_got = 0;
+      curl_easy_setopt(easy, CURLOPT_RANGE, range);
+      rc = curl_easy_perform(easy);
+      if (rc == CURLE_SSL_CONNECT_ERROR && pos == 0 && !d.aborted && !is_cancelled(cancel)) {
+        d.chunk_got = 0;
+        rewind(f);
+        curl_easy_setopt(easy, CURLOPT_SSL_EC_CURVES, "X25519:P-256:P-384");
+        rc = curl_easy_perform(easy);
+      }
+      curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &code);
+      if (rc != CURLE_OK || code < 200 || code >= 300) break;
+      if (code == 200 && pos == 0) {
+        /* Servidor ignorou Range e já mandou o arquivo inteiro. */
+        pos = d.chunk_got;
+        break;
+      }
+      if (d.chunk_got == 0) { rc = CURLE_PARTIAL_FILE; break; }
+      pos += d.chunk_got;
+    }
+  } else {
+    rc = curl_easy_perform(easy);
+    if (rc == CURLE_SSL_CONNECT_ERROR && !d.aborted && !is_cancelled(cancel)) {
+      d.chunk_got = 0;
+      rewind(f);
+      curl_easy_setopt(easy, CURLOPT_SSL_EC_CURVES, "X25519:P-256:P-384");
+      rc = curl_easy_perform(easy);
+    }
+    curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &code);
+  }
   if (http_status) *http_status = code;
 
   curl_slist_free_all(hdrs);

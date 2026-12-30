@@ -87,6 +87,9 @@ int yt_search(const char *query, lang_t lang, yt_result_t *out, int max_out,
 int yt_search_cancellable(const char *query, lang_t lang, yt_result_t *out, int max_out,
                           int *cancel, char *err, size_t err_size);
 
+/* Baixa a miniatura JPEG (mqdefault 320x180) em memória (chamador dá free em *out_buf). */
+int yt_fetch_thumb(const char *video_id, unsigned char **out_buf, size_t *out_len, int *cancel);
+
 /* Garante <cache_dir>/<video_id>.mp4 pronto em disco (cache hit ou download + remux). */
 int yt_ensure_cached(const char *cache_dir, const char *video_id, const char *protect_id,
                      lang_t lang, char *out_mp4, size_t out_size,

@@ -472,6 +472,8 @@ void yt_cache_evict(const char *cache_dir, uint64_t max_bytes,
 #define YT_UA_WEB "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)"
 #define YT_UA_VISIONOS "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 #define YT_UA_IOS_PRODUCER "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+#define YT_UA_SAMSUNG "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1"
+#define YT_UA_CHROME "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 
 static pthread_mutex_t g_yt_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_visitor_data[256] = "";
@@ -489,6 +491,16 @@ static void set_visitor(const char *v) {
   pthread_mutex_unlock(&g_yt_lock);
 }
 
+static void remember_visitor_from_json(const char *json, size_t len) {
+  if (!json || len == 0) return;
+  yyjson_doc *doc = yyjson_read(json, len, 0);
+  if (!doc) return;
+  yyjson_val *rc = yyjson_obj_get(yyjson_doc_get_root(doc), "responseContext");
+  yyjson_val *vd = rc ? yyjson_obj_get(rc, "visitorData") : NULL;
+  if (vd && yyjson_is_str(vd)) set_visitor(yyjson_get_str(vd));
+  yyjson_doc_free(doc);
+}
+
 static int yt_cancelled(int *cancel) {
   return cancel && __atomic_load_n(cancel, __ATOMIC_ACQUIRE) != 0;
 }
@@ -501,32 +513,30 @@ int yt_search_cancellable(const char *query, lang_t lang, yt_result_t *out, int 
   yt_build_search_query(query, qbuf, sizeof qbuf);
   if (!qbuf[0]) return 0;
 
-  char body[1024];
+  char visitor[256];
+  get_visitor(visitor, sizeof visitor);
+
+  char body[1536];
   jbuf_t j;
   jbuf_init(&j, body, sizeof body);
   jbuf_printf(&j,
               "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20260623.01.00\","
-              "\"hl\":\"%s\",\"gl\":\"BR\"}},\"query\":",
+              "\"hl\":\"%s\",\"gl\":\"BR\"",
               lang == LANG_PT ? "pt" : "en");
+  if (visitor[0]) {
+    jbuf_raw(&j, ",\"visitorData\":");
+    jbuf_str(&j, visitor);
+  }
+  jbuf_raw(&j, "}},\"contentCheckOk\":true,\"racyCheckOk\":true,\"query\":");
   jbuf_str(&j, qbuf);
   jbuf_raw(&j, "}");
 
-  char visitor[256];
-  get_visitor(visitor, sizeof visitor);
-  char h_visitor[300];
-  const char *hdrs[8];
-  int nh = 0;
-  hdrs[nh++] = "Content-Type: application/json";
-  hdrs[nh++] = "Cookie: SOCS=CAI";
-  hdrs[nh++] = "Origin: https://www.youtube.com";
-  hdrs[nh++] = "User-Agent: " YT_UA_WEB;
-  hdrs[nh++] = "X-YouTube-Client-Name: 1";
-  hdrs[nh++] = "X-YouTube-Client-Version: 2.20260623.01.00";
-  if (visitor[0]) {
-    snprintf(h_visitor, sizeof h_visitor, "X-Goog-Visitor-Id: %s", visitor);
-    hdrs[nh++] = h_visitor;
-  }
-  hdrs[nh] = NULL;
+  const char *hdrs[] = {
+    "Content-Type: application/json",
+    "User-Agent: " YT_UA_WEB,
+    "Cookie: SOCS=CAI",
+    NULL,
+  };
 
   char *resp = NULL;
   size_t rlen = 0;
@@ -550,6 +560,7 @@ int yt_search_cancellable(const char *query, lang_t lang, yt_result_t *out, int 
   int n = yt_parse_search_json(resp, rlen, out, max_out, new_vis, sizeof new_vis);
   free(resp);
   if (new_vis[0]) set_visitor(new_vis);
+  printf("[yt] search '%s' -> %d resultado(s) (vis=%zu)\n", qbuf, n, strlen(new_vis));
   if (n < 0) {
     if (err && err_size > 0)
       snprintf(err, err_size, "%s",
@@ -562,6 +573,26 @@ int yt_search_cancellable(const char *query, lang_t lang, yt_result_t *out, int 
 int yt_search(const char *query, lang_t lang, yt_result_t *out, int max_out,
               char *err, size_t err_size) {
   return yt_search_cancellable(query, lang, out, max_out, NULL, err, err_size);
+}
+
+int yt_fetch_thumb(const char *video_id, unsigned char **out_buf, size_t *out_len, int *cancel) {
+  if (out_buf) *out_buf = NULL;
+  if (out_len) *out_len = 0;
+  if (!yt_valid_id(video_id) || !out_buf || !out_len) return -1;
+  char url[128];
+  snprintf(url, sizeof url, "https://i.ytimg.com/vi/%s/mqdefault.jpg", video_id);
+  const char *hdrs[] = {"User-Agent: " YT_UA_CHROME, NULL};
+  char *data = NULL;
+  size_t len = 0;
+  long status = 0;
+  int rc = net_http_request("GET", url, hdrs, NULL, 0, &data, &len, &status, 256u << 10, 6, cancel);
+  if (rc != 0 || !data || len == 0) {
+    free(data);
+    return rc == -2 ? -2 : -1;
+  }
+  *out_buf = (unsigned char *)data;
+  *out_len = len;
+  return 0;
 }
 
 static int ensure_visitor(lang_t lang, int *cancel) {
@@ -577,62 +608,66 @@ static int ensure_visitor(lang_t lang, int *cancel) {
 typedef struct yt_client_profile {
   const char *name;
   const char *version;
-  const char *cid;
   const char *ua;
   const char *extra_json;
 } yt_client_profile_t;
 
-static const yt_client_profile_t kPlayerProfiles[2] = {
+/* Perfis validados no PS5 (mesmo padrão do ytps5-sponsorblock: visitorData no corpo JSON,
+ * sem headers Origin / X-YouTube-Client-Name que disparam verificação de bot). */
+static const yt_client_profile_t kPlayerProfiles[3] = {
   {
-    "VISIONOS", "1.02", "101", YT_UA_VISIONOS,
+    "VISIONOS", "1.02", YT_UA_VISIONOS,
     "\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\","
     "\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"userAgent\":\"" YT_UA_VISIONOS "\""
   },
   {
-    "IOS_PRODUCER", "0.147.945", "117", YT_UA_IOS_PRODUCER,
+    "IOS_PRODUCER", "0.147.945", YT_UA_IOS_PRODUCER,
     "\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\","
     "\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\",\"userAgent\":\"" YT_UA_IOS_PRODUCER "\""
+  },
+  {
+    "TVHTML5", "5.20260707", YT_UA_SAMSUNG,
+    "\"deviceMake\":\"Samsung\",\"deviceModel\":\"UKS9800\","
+    "\"osName\":\"Tizen\",\"osVersion\":\"2.4.0\",\"userAgent\":\"" YT_UA_SAMSUNG "\""
   },
 };
 
 static int resolve_with_profile(const yt_client_profile_t *prof, const char *video_id,
                                 lang_t lang, int *cancel, yt_streams_t *out) {
   if (yt_cancelled(cancel)) return -2;
-  char body[1536];
-  snprintf(body, sizeof body,
-           "{\"context\":{\"client\":{\"clientName\":\"%s\",\"clientVersion\":\"%s\","
-           "\"hl\":\"%s\",\"gl\":\"BR\",%s}},"
-           "\"videoId\":\"%s\","
-           "\"playbackContext\":{\"contentPlaybackContext\":{\"html5Preference\":\"HTML5_PREF_WANTS\"}},"
-           "\"contentCheckOk\":true,\"racyCheckOk\":true}",
-           prof->name, prof->version, lang == LANG_PT ? "pt" : "en", prof->extra_json, video_id);
-
   char visitor[256];
   get_visitor(visitor, sizeof visitor);
-  char h_ua[320], h_cid[64], h_cver[64], h_vis[300];
-  snprintf(h_ua, sizeof h_ua, "User-Agent: %s", prof->ua);
-  snprintf(h_cid, sizeof h_cid, "X-YouTube-Client-Name: %s", prof->cid);
-  snprintf(h_cver, sizeof h_cver, "X-YouTube-Client-Version: %s", prof->version);
 
-  const char *hdrs[8];
-  int nh = 0;
-  hdrs[nh++] = "Content-Type: application/json";
-  hdrs[nh++] = "Cookie: SOCS=CAI";
-  hdrs[nh++] = "Origin: https://www.youtube.com";
-  hdrs[nh++] = h_ua;
-  hdrs[nh++] = h_cid;
-  hdrs[nh++] = h_cver;
+  char body[2048];
+  jbuf_t j;
+  jbuf_init(&j, body, sizeof body);
+  jbuf_printf(&j,
+              "{\"context\":{\"client\":{\"clientName\":\"%s\",\"clientVersion\":\"%s\","
+              "\"hl\":\"%s\",\"gl\":\"BR\",%s",
+              prof->name, prof->version, lang == LANG_PT ? "pt" : "en", prof->extra_json);
   if (visitor[0]) {
-    snprintf(h_vis, sizeof h_vis, "X-Goog-Visitor-Id: %s", visitor);
-    hdrs[nh++] = h_vis;
+    jbuf_raw(&j, ",\"visitorData\":");
+    jbuf_str(&j, visitor);
   }
-  hdrs[nh] = NULL;
+  jbuf_printf(&j,
+              "}},\"contentCheckOk\":true,\"racyCheckOk\":true,\"videoId\":\"%s\","
+              "\"playbackContext\":{\"contentPlaybackContext\":{\"html5Preference\":\"HTML5_PREF_WANTS\"}}}",
+              video_id);
+
+  char h_ua[320];
+  snprintf(h_ua, sizeof h_ua, "User-Agent: %s", prof->ua);
+  const char *hdrs[] = {
+    "Content-Type: application/json",
+    h_ua,
+    "Cookie: SOCS=CAI",
+    NULL,
+  };
 
   char *resp = NULL;
   size_t rlen = 0;
   long status = 0;
   int rc = net_http_request("POST", YT_BASE_URL "player" YT_API_KEY, hdrs,
-                            body, strlen(body), &resp, &rlen, &status, 2u << 20, 12, cancel);
+                            body, j.len, &resp, &rlen, &status, 2u << 20, 12, cancel);
   if (rc == -2) {
     free(resp);
     return -2;
@@ -642,9 +677,11 @@ static int resolve_with_profile(const yt_client_profile_t *prof, const char *vid
     snprintf(out->error, sizeof out->error, "http %ld", status);
     return -1;
   }
+  remember_visitor_from_json(resp, rlen);
   int ok = yt_parse_player_json(resp, rlen, out);
   free(resp);
-  printf("[yt] player %s %s -> %s\n", prof->name, video_id, ok == 0 ? "ok" : out->error);
+  printf("[yt] player %s %s (vis=%zu) -> %s\n", prof->name, video_id, strlen(visitor),
+         ok == 0 ? "ok" : out->error);
   return ok;
 }
 
@@ -801,7 +838,7 @@ int yt_ensure_cached(const char *cache_dir, const char *video_id, const char *pr
   snprintf(apart, sizeof apart, "%s/%s.a.part", cache_dir, video_id);
   snprintf(tmp_mp4, sizeof tmp_mp4, "%s/%s.mp4.tmp", cache_dir, video_id);
 
-  for (int attempt = 0; attempt < 2; attempt++) {
+  for (int attempt = 0; attempt < 3; attempt++) {
     if (yt_cancelled(cancel)) return -2;
     const yt_client_profile_t *prof = &kPlayerProfiles[attempt];
     yt_streams_t streams;
@@ -817,6 +854,7 @@ int yt_ensure_cached(const char *cache_dir, const char *video_id, const char *pr
     if (streams.is_progressive) {
       dl_prog_t dp = {progress_cb, ctx, 0, 99, streams.video_bytes, -1};
       int drc = net_http_download_file(streams.video_url, dl_hdrs, tmp_mp4,
+                                       streams.video_bytes,
                                        on_dl_progress, &dp, cancel, &http_code);
       if (drc == -2) return -2;
       if (drc == 0) {
@@ -830,15 +868,17 @@ int yt_ensure_cached(const char *cache_dir, const char *video_id, const char *pr
       continue;
     }
 
-    /* Baixa vídeo H.264 (0..65%) + áudio AAC (65..95%) e remuxa (97..100%). */
+    /* Baixa vídeo H.264 (0..65%) + áudio AAC (65..95%) em blocos Range de 4 MB e remuxa (97..100%). */
     dl_prog_t dpv = {progress_cb, ctx, 0, 65, streams.video_bytes, -1};
     int vrc = net_http_download_file(streams.video_url, dl_hdrs, vpart,
+                                     streams.video_bytes,
                                      on_dl_progress, &dpv, cancel, &http_code);
     if (vrc == -2) { unlink(vpart); return -2; }
     if (vrc != 0) { unlink(vpart); continue; }
 
     dl_prog_t dpa = {progress_cb, ctx, 65, 30, streams.audio_bytes, -1};
     int arc = net_http_download_file(streams.audio_url, dl_hdrs, apart,
+                                     streams.audio_bytes,
                                      on_dl_progress, &dpa, cancel, &http_code);
     if (arc == -2) { unlink(vpart); unlink(apart); return -2; }
     if (arc != 0) { unlink(vpart); unlink(apart); continue; }

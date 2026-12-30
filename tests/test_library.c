@@ -80,6 +80,40 @@ int main(void) {
         "índice legado sai ordenado na busca");
   library_free(&lib_leg);
 
+  /* Busca agrupada por artista + título (versões de produtoras diferentes viram 1 grupo) */
+  char grp_idx[1100];
+  snprintf(grp_idx, sizeof grp_idx, "%s/grouped.txt", dir);
+  FILE *gf = fopen(grp_idx, "w");
+  fprintf(gf, "PKIDX1\n"
+              "/mnt/usb1/Sunfly/SF001-01 - Billy Joel - Just The Way You Are.zip\n"
+              "/mnt/usb1/Stingray/STGYT-0296 - Billy Joel - Just The Way You Are.mp4\n"
+              "/mnt/usb1/SoundChoice/SC8123-05 - Billy Joel - Just The Way You Are.zip\n"
+              "/mnt/usb1/KaraFun/Billy Joel - Just The Way You Are (Acoustic).mp4\n"
+              "/mnt/usb1/Zoom/ZOOM-100 - Billy Joel - Piano Man.zip\n");
+  fclose(gf);
+  library_t lib_grp; library_init(&lib_grp);
+  CHECK(library_load(&lib_grp, grp_idx) == 5, "carrega índice para teste de agrupamento");
+  library_group_t *grps = calloc(10, sizeof *grps);
+  int gtotal = 0;
+  int gn = library_search_grouped(&lib_grp, "billy joel", LIBRARY_ALL, grps, 10, &gtotal);
+  CHECK(gn == 3 && gtotal == 3, "agrupa 3 versões da mesma música mantendo Acoustic e Piano Man separados");
+  CHECK(gn >= 1 && strcmp(grps[0].artist, "Billy Joel") == 0 &&
+        strcmp(grps[0].title, "Just The Way You Are") == 0 &&
+        grps[0].count == 3 && grps[0].stored == 3,
+        "grupo principal guarda artista, título e 3 versões");
+  CHECK(gn >= 2 && grps[1].count == 1 && strstr(grps[1].title, "Acoustic") != NULL,
+        "versão Acoustic fica em grupo separado");
+  CHECK(gn >= 3 && grps[2].count == 1 && strcmp(grps[2].title, "Piano Man") == 0,
+        "Piano Man fica em grupo separado");
+  char vlbl[128];
+  library_version_label("/mnt/usb1/Stingray/STGYT-0296 - Billy Joel - Just The Way You Are.mp4", vlbl, sizeof vlbl);
+  CHECK(strstr(vlbl, "STGYT-0296") != NULL && strstr(vlbl, "Stingray") != NULL,
+        "library_version_label combina código e pasta produtora");
+  library_version_label("/mnt/usb1/KaraFun/Billy Joel - Just The Way You Are (Acoustic).mp4", vlbl, sizeof vlbl);
+  CHECK(strcmp(vlbl, "KaraFun") == 0, "library_version_label usa pasta produtora quando não há código");
+  free(grps);
+  library_free(&lib_grp);
+
   /* Escala real: 220 mil músicas (tamanho do HD Karaoke Master) carregam e buscam rápido */
   char big_idx[1100];
   snprintf(big_idx, sizeof big_idx, "%s/big.txt", dir);
