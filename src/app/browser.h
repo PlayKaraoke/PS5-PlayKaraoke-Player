@@ -18,6 +18,7 @@ typedef struct browser {
   bentry_t *entries;
   int count, capacity;
   int sel, scroll;
+  int dirs_only; /* 1 = lista apenas pastas (seletor de diretório em Config) */
 } browser_t;
 
 void browser_init(browser_t *b);

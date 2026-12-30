@@ -1,0 +1,251 @@
+/* PlayKaraoke PS5 — tela de Configurações na TV. Ver settings_view.h. */
+
+#include "settings_view.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define SET_LIST_Y 190
+#define SET_ROW_H 86
+#define SET_ROWS 8
+
+typedef enum {
+  ITEM_SCAN_ROOT = 0,
+  ITEM_RESCAN,
+  ITEM_AUTOPLAY,
+  ITEM_COUNTDOWN,
+  ITEM_LIMIT,
+  ITEM_TICKER,
+  ITEM_TICKER_COUNT,
+  ITEM_UPCOMING,
+  ITEM_QR_PLAYING,
+  ITEM_AV_OFFSET,
+  ITEM_WIFI_QR,
+  ITEM_ADMIN_PIN,
+  ITEM_LANG,
+  ITEM_COUNT
+} setting_item_t;
+
+static int step_in_set(int cur, const int *set, int n, int dir) {
+  int idx = 0;
+  for (int i = 0; i < n; i++)
+    if (set[i] == cur) { idx = i; break; }
+  idx = (idx + dir + n) % n;
+  return set[idx];
+}
+
+void settings_view_open(settings_view_t *v) {
+  v->sel = 0;
+  v->scroll = 0;
+}
+
+static void format_folder(const char *path, char *out, size_t size) {
+  if (!path || !path[0]) {
+    snprintf(out, size, "%s", TR("All drives", "Todos os HDs"));
+    return;
+  }
+  if (strncmp(path, "/mnt/usb", 8) == 0 && path[8] >= '0' && path[8] <= '7') {
+    snprintf(out, size, "%s %c%s", TR("USB", "USB"), path[8], path + 9);
+    return;
+  }
+  snprintf(out, size, "%s", path);
+}
+
+void settings_view_draw(ui_t *ui, const config_t *cfg, settings_view_t *v,
+                        const char *admin_url, int scanning, int scan_found, int lib_count) {
+  ui_clear(ui, UI_BG);
+  ui_gradient_rect(ui, 0, 0, UI_W, 5);
+  ui_text(ui, FONT_HEADING, TR("Settings", "Configurações"), 80, 52, UI_TEXT, ALIGN_LEFT, 0);
+  ui_text(ui, FONT_SMALL, TR("Party mode, USB folder, Bluetooth sync and Admin access",
+                             "Modo festa, pasta do HD, sincronia Bluetooth e acesso Admin"),
+          80, 114, UI_TEXT_2, ALIGN_LEFT, 1400);
+
+  if (v->sel < v->scroll) v->scroll = v->sel;
+  if (v->sel >= v->scroll + SET_ROWS) v->scroll = v->sel - SET_ROWS + 1;
+
+  ui_card(ui, 64, SET_LIST_Y - 14, UI_W - 128, SET_ROWS * SET_ROW_H + 24, 20);
+
+  for (int r = 0; r < SET_ROWS && v->scroll + r < ITEM_COUNT; r++) {
+    int i = v->scroll + r;
+    int y = SET_LIST_Y + r * SET_ROW_H;
+    int sel = (i == v->sel);
+    if (sel) {
+      ui_box(ui, 80, y, UI_W - 160, SET_ROW_H - 8, 12, UI_PANEL_HI, 255);
+      ui_gradient_rect(ui, 80, y + 12, 5, SET_ROW_H - 32);
+    }
+
+    const char *label = "";
+    char sub[192] = "";
+    char val[160] = "";
+    Uint32 val_bg = UI_FIELD, val_fg = UI_ACCENT;
+
+    switch ((setting_item_t)i) {
+      case ITEM_SCAN_ROOT:
+        label = TR("Music folder", "Pasta das músicas");
+        format_folder(cfg->scan_root, sub, sizeof sub);
+        snprintf(val, sizeof val, "%s", TR("Choose", "Escolher"));
+        break;
+      case ITEM_RESCAN:
+        label = TR("Rescan library now", "Reescanear biblioteca agora");
+        if (scanning)
+          snprintf(sub, sizeof sub, TR("Scanning... %d songs found", "Buscando... %d músicas encontradas"), scan_found);
+        else
+          snprintf(sub, sizeof sub, TR("Library: %d songs", "Biblioteca: %d músicas"), lib_count);
+        snprintf(val, sizeof val, "%s", scanning ? TR("Scanning", "Buscando") : TR("Rescan", "Reescanear"));
+        break;
+      case ITEM_AUTOPLAY:
+        label = TR("Autoplay", "Autoplay");
+        snprintf(sub, sizeof sub, "%s", TR("Start next turn countdown automatically", "Inicia a contagem do próximo cantor sozinho"));
+        snprintf(val, sizeof val, "%s", cfg->autoplay ? TR("ON", "LIGADO") : TR("OFF", "DESLIGADO"));
+        val_bg = cfg->autoplay ? UI_BRAND : UI_FIELD;
+        val_fg = cfg->autoplay ? 0xFFFFFF : UI_TEXT_2;
+        break;
+      case ITEM_COUNTDOWN:
+        label = TR("Countdown duration", "Tempo da contagem");
+        snprintf(sub, sizeof sub, "%s", TR("Seconds before each song starts", "Segundos antes de cada música começar"));
+        snprintf(val, sizeof val, "%d s", cfg->countdown_sec);
+        break;
+      case ITEM_LIMIT:
+        label = TR("Song limit per singer", "Limite de músicas por cantor");
+        snprintf(sub, sizeof sub, "%s", TR("Max queued songs per guest phone", "Máximo na fila por convidado"));
+        snprintf(val, sizeof val, "%d", cfg->songs_per_singer);
+        break;
+      case ITEM_TICKER:
+        label = TR("Bottom up-next bar", "Barra inferior de próximos");
+        snprintf(sub, sizeof sub, "%s",
+                 cfg->ticker_msg[0] ? cfg->ticker_msg : TR("Shows upcoming singers during playback", "Mostra os próximos cantores durante a música"));
+        snprintf(val, sizeof val, "%s", cfg->ticker_enabled ? TR("ON", "LIGADA") : TR("OFF", "DESLIGADA"));
+        val_bg = cfg->ticker_enabled ? UI_BRAND : UI_FIELD;
+        val_fg = cfg->ticker_enabled ? 0xFFFFFF : UI_TEXT_2;
+        break;
+      case ITEM_TICKER_COUNT:
+        label = TR("Singers in bottom bar", "Cantores na barra inferior");
+        snprintf(sub, sizeof sub, "%s", TR("How many upcoming names to display", "Quantos nomes mostrar na barra"));
+        snprintf(val, sizeof val, "%d", cfg->ticker_count);
+        break;
+      case ITEM_UPCOMING:
+        label = TR("\"Get ready!\" notice (last 25s)", "Aviso \"Prepare-se!\" (25s finais)");
+        snprintf(sub, sizeof sub, "%s", TR("Warns next singer near the end of each song", "Avisa o próximo cantor no fim da música"));
+        snprintf(val, sizeof val, "%s", cfg->upcoming_notice ? TR("ON", "LIGADO") : TR("OFF", "DESLIGADO"));
+        val_bg = cfg->upcoming_notice ? UI_BRAND : UI_FIELD;
+        val_fg = cfg->upcoming_notice ? 0xFFFFFF : UI_TEXT_2;
+        break;
+      case ITEM_QR_PLAYING:
+        label = TR("QR code during playback", "QR code durante a música");
+        snprintf(sub, sizeof sub, "%s", TR("Corner QR so guests can request songs anytime", "QR no canto para pedir músicas durante a faixa"));
+        snprintf(val, sizeof val, "%s", cfg->show_qr_playing ? TR("ON", "LIGADO") : TR("OFF", "DESLIGADO"));
+        val_bg = cfg->show_qr_playing ? UI_BRAND : UI_FIELD;
+        val_fg = cfg->show_qr_playing ? 0xFFFFFF : UI_TEXT_2;
+        break;
+      case ITEM_AV_OFFSET:
+        label = TR("Bluetooth audio sync", "Sincronia áudio Bluetooth");
+        snprintf(sub, sizeof sub, "%s", TR("+ delays lyrics/video to match Bluetooth speaker", "+ atrasa letra/vídeo para acompanhar caixa Bluetooth"));
+        snprintf(val, sizeof val, "%+d ms", cfg->av_offset_ms);
+        break;
+      case ITEM_WIFI_QR:
+        label = TR("Wi-Fi QR on home screen", "QR do Wi-Fi na tela inicial");
+        if (cfg->wifi_ssid[0])
+          snprintf(sub, sizeof sub, TR("Network: %s (edit in /admin)", "Rede: %s (editar no /admin)"), cfg->wifi_ssid);
+        else
+          snprintf(sub, sizeof sub, "%s", TR("Set SSID & password in /admin on your phone", "Configure SSID/senha pelo /admin no celular"));
+        snprintf(val, sizeof val, "%s", cfg->wifi_qr_enabled ? TR("ON", "LIGADO") : TR("OFF", "DESLIGADO"));
+        val_bg = cfg->wifi_qr_enabled ? UI_BRAND : UI_FIELD;
+        val_fg = cfg->wifi_qr_enabled ? 0xFFFFFF : UI_TEXT_2;
+        break;
+      case ITEM_ADMIN_PIN:
+        label = TR("Admin panel PIN", "PIN do painel Admin");
+        snprintf(sub, sizeof sub, "%s", admin_url && admin_url[0] ? admin_url : "/admin");
+        snprintf(val, sizeof val, "PIN %s", cfg->admin_pin);
+        val_fg = UI_WARN;
+        break;
+      case ITEM_LANG:
+        label = TR("Language", "Idioma");
+        snprintf(sub, sizeof sub, "%s", TR("App interface language", "Idioma da interface"));
+        snprintf(val, sizeof val, "%s", cfg->lang == LANG_PT ? "Português (BR)" : "English");
+        break;
+      default:
+        break;
+    }
+
+    int badge_w = ui_badge(ui, UI_W - 108, y + 22, val, val_bg, val_fg, 1);
+    int max_w = UI_W - 260 - badge_w;
+    ui_text(ui, sel ? FONT_BODY_B : FONT_BODY, label, 108, y + 8, UI_TEXT, ALIGN_LEFT, max_w);
+    if (sub[0]) ui_text(ui, FONT_TINY, sub, 108, y + 48, UI_TEXT_2, ALIGN_LEFT, max_w);
+  }
+
+  /* Barra de rolagem */
+  int track_h = SET_ROWS * SET_ROW_H - 8;
+  int thumb_h = track_h * SET_ROWS / ITEM_COUNT;
+  if (thumb_h < 40) thumb_h = 40;
+  int thumb_y = SET_LIST_Y + (track_h - thumb_h) * v->scroll / (ITEM_COUNT - SET_ROWS);
+  ui_box(ui, UI_W - 44, SET_LIST_Y, 8, track_h, 4, UI_BORDER, 255);
+  ui_box(ui, UI_W - 44, thumb_y, 8, thumb_h, 4, UI_BRAND, 255);
+
+  static const ui_button_t bt[] = {BTN_DPAD, BTN_CROSS, BTN_CIRCLE};
+  const char *const l[] = {TR("Change", "Alterar"), TR("Select", "Escolher"), TR("Back", "Voltar")};
+  ui_footer(ui, bt, l, 3);
+}
+
+sv_result_t settings_view_act(config_t *cfg, settings_view_t *v, sv_action_t act) {
+  static const int countdowns[] = {5, 10, 15, 20, 30};
+  static const int limits[] = {1, 2, 3, 5};
+  static const int tcounts[] = {2, 3, 4, 5};
+
+  if (act == SV_CIRCLE) return SV_RES_CLOSE;
+  if (act == SV_UP) {
+    v->sel = (v->sel + ITEM_COUNT - 1) % ITEM_COUNT;
+    return SV_RES_NONE;
+  }
+  if (act == SV_DOWN) {
+    v->sel = (v->sel + 1) % ITEM_COUNT;
+    return SV_RES_NONE;
+  }
+  int dir = (act == SV_LEFT) ? -1 : (act == SV_RIGHT || act == SV_CROSS) ? 1 : 0;
+  if (!dir) return SV_RES_NONE;
+
+  switch ((setting_item_t)v->sel) {
+    case ITEM_SCAN_ROOT:
+      return act == SV_CROSS ? SV_RES_PICK_SCAN_ROOT : SV_RES_NONE;
+    case ITEM_RESCAN:
+      return act == SV_CROSS ? SV_RES_RESCAN : SV_RES_NONE;
+    case ITEM_AUTOPLAY:
+      cfg->autoplay = !cfg->autoplay;
+      return SV_RES_SAVED;
+    case ITEM_COUNTDOWN:
+      cfg->countdown_sec = step_in_set(cfg->countdown_sec, countdowns, 5, dir);
+      return SV_RES_SAVED;
+    case ITEM_LIMIT:
+      cfg->songs_per_singer = step_in_set(cfg->songs_per_singer, limits, 4, dir);
+      return SV_RES_SAVED;
+    case ITEM_TICKER:
+      cfg->ticker_enabled = !cfg->ticker_enabled;
+      return SV_RES_SAVED;
+    case ITEM_TICKER_COUNT:
+      cfg->ticker_count = step_in_set(cfg->ticker_count, tcounts, 4, dir);
+      return SV_RES_SAVED;
+    case ITEM_UPCOMING:
+      cfg->upcoming_notice = !cfg->upcoming_notice;
+      return SV_RES_SAVED;
+    case ITEM_QR_PLAYING:
+      cfg->show_qr_playing = !cfg->show_qr_playing;
+      return SV_RES_SAVED;
+    case ITEM_AV_OFFSET: {
+      int next = cfg->av_offset_ms + dir * 25;
+      if (next > 600) next = (act == SV_CROSS) ? -200 : 600;
+      if (next < -200) next = -200;
+      cfg->av_offset_ms = next;
+      return SV_RES_SAVED;
+    }
+    case ITEM_WIFI_QR:
+      cfg->wifi_qr_enabled = !cfg->wifi_qr_enabled;
+      return SV_RES_SAVED;
+    case ITEM_ADMIN_PIN:
+      return act == SV_CROSS ? SV_RES_EDIT_PIN : SV_RES_NONE;
+    case ITEM_LANG:
+      cfg->lang = cfg->lang == LANG_PT ? LANG_EN : LANG_PT;
+      g_lang = cfg->lang;
+      return SV_RES_SAVED;
+    default:
+      return SV_RES_NONE;
+  }
+}

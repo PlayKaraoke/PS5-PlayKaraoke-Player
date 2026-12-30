@@ -133,7 +133,7 @@ int browser_open(browser_t *b, const char *path) {
       if (stat(full, &st) != 0) continue;
       is_dir = S_ISDIR(st.st_mode);
     }
-    if (!is_dir && !is_song_name(name)) continue;
+    if (!is_dir && (b->dirs_only || !is_song_name(name))) continue;
 
     bentry_t *e = add_entry(b);
     if (!e) break;
